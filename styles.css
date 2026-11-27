@@ -6,3 +6,88 @@
   opacity: 0.45;
   pointer-events: none;
 }
+
+/* 文件列表渲染：仅最外层文件夹的凹凸感，由注入的 data-path 规则应用 */
+body.theme-dark {
+  --valar-folder-emboss:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.35);
+}
+
+body.theme-light {
+  --valar-folder-emboss:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.12);
+}
+
+/* 文件夹尾部：子项数量 + 文件夹物候小条 */
+.valar-nav-tail {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+}
+
+.valar-child-count {
+  order: 1;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-faint);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+body.theme-dark {
+  --valar-phenology-base: rgba(255, 255, 255, 0.22);
+}
+
+body.theme-light {
+  --valar-phenology-base: rgba(0, 0, 0, 0.18);
+}
+
+:root {
+  --valar-phenology-divider: rgba(0, 0, 0, 0.6);
+  --valar-phenology-l1: #bde3bd;
+  --valar-phenology-l2: #8ccf8c;
+  --valar-phenology-l3: #55ae66;
+  --valar-phenology-l4: #2f8f4e;
+}
+
+.valar-phenology-bar {
+  order: 2;
+  width: 3px;
+  height: 14px;
+  border-radius: 1px;
+  background-color: var(--valar-phenology-base);
+  position: relative;
+  flex: none;
+}
+
+.valar-phenology-bar[data-level="1"] {
+  background-color: var(--valar-phenology-l1);
+}
+
+.valar-phenology-bar[data-level="2"] {
+  background-color: var(--valar-phenology-l2);
+}
+
+.valar-phenology-bar[data-level="3"] {
+  background-color: var(--valar-phenology-l3);
+}
+
+.valar-phenology-bar[data-level="4"] {
+  background-color: var(--valar-phenology-l4);
+}
+
+.valar-phenology-bar[data-growth="true"]::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 9px;
+  height: 3px;
+  transform: translate(-50%, -50%);
+  background: var(--valar-phenology-divider);
+}
+
