@@ -91,3 +91,27 @@ body.theme-light {
   background: var(--valar-phenology-divider);
 }
 
+/* 设置页：分区标题 + 占用标记 */
+.valar-section-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.valar-section-heading h3 {
+  margin: 0;
+}
+
+.valar-section-tag {
+  display: inline-block;
+  padding: 1px 8px;
+  font-size: var(--font-ui-smaller);
+  line-height: 1.4;
+  color: var(--text-muted);
+  background: var(--background-modifier-hover);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
