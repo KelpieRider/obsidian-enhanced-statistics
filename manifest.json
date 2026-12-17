@@ -1,7 +1,7 @@
 {
   "id": "valar-style-enhancement",
   "name": "Valar的样式增强",
-  "version": "1.13.4",
+  "version": "1.15.7",
   "minAppVersion": "1.4.0",
   "description": "Valar's Style Enhancements：统计字数、字符数与标题，支持长文件名换行、文件夹工作区、笔记重组增强（替代官方「笔记重组」，与官方互斥）、派生状态与文件列表增强、JD 编号检查、文件夹物候、标签页统一、按钮样式调整等。",
   "author": "Valar",

@@ -1,16 +1,19 @@
-const { MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, normalizePath, FuzzySuggestModal } = require("obsidian");
+const { MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, normalizePath, FuzzySuggestModal, Menu, setIcon } = require("obsidian");
 
 const DEFAULT_SETTINGS = {
   statisticsEnabled: true,
   displayMode: "thousands",
   headingStats: true,
   refreshSeconds: 15,
+  globalRefreshMinutes: 5,
   fileExplorerWrap: true,
   wrapMinChars: 20,
   wrapOnEdit: true,
+  statusBarBacklinksEnabled: true,
   folderWorkspacesEnabled: true,
   sectionMoverEnabled: true,
   sectionMoverBlankLines: 3,
+  outlineLenHintEnabled: true,
   noteComposerReplacement: "link",
   noteComposerConfirmMerge: true,
   noteComposerHideOfficial: true,
@@ -25,10 +28,15 @@ const DEFAULT_SETTINGS = {
   phenologyHeatN: 30,
   shareEnabled: true,
   tabUnificationEnabled: true,
+  tabAutoSortEnabled: true,
   tabUnificationMaxRows: 1,
   tabUnificationTabUnits: 6,
   tabUnificationMode: "A",
   buttonStyleEnabled: true,
+  statusUnderlineEnabled: false,
+  modeSwitcherEnabled: true,
+  quoteFormatEnabled: true,
+  listQuoteEnterEnabled: true,
 };
 
 const WRAP_STYLE_ID = "valar-nav-wrap-style";
@@ -38,6 +46,14 @@ const FOLDER_METRICS_STYLE_ID = "valar-folder-metrics-style";
 const JD_CHECK_STYLE_ID = "valar-jd-check-style";
 const TAB_UNIFICATION_STYLE_ID = "valar-tab-unification-style";
 const BUTTON_STYLE_STYLE_ID = "valar-button-style";
+const OUTLINE_ENHANCE_CLASS = "valar-outline-enhance";
+const LIST_ENHANCE_CLASS = "valar-list-enhance";
+const OUTLINE_SCREEN_LINES = 40;
+const VIEW_MODE_ICONS = {
+  read: "lucide-book-open",
+  source: "lucide-code-2",
+  "live-preview": "lucide-edit-3"
+};
 
 const NOTE_COMPOSER_COMMAND_IDS = [
   "note-composer:merge-file",
@@ -253,7 +269,7 @@ function getHeadingChainAt(text, targetLine) {
   return titles;
 }
 
-// ===== 文本与章节工具（供笔记重组增强使用） =====
+// ===== 文本与章节工具（供标题区块+大纲页面增强使用） =====
 function smHeadingLevel(line) {
   const match = line.match(/^ {0,3}(#{1,6})\s/);
   return match ? match[1].length : null;
@@ -263,6 +279,17 @@ function smHeadingText(line) {
   return line
     .replace(/^ {0,3}#{1,6}\s+/, "")
     .replace(/\s+#+\s*$/, "")
+    .trim();
+}
+
+/** 把标题原文近似转成大纲里显示的纯文本，用于匹配大纲右键项。 */
+function smNormalizeHeadingText(text) {
+  return String(text || "")
+    .replace(/\[\[([^\]|#]+)(?:#[^\]|]+)?(?:\|[^\]]+)?\]\]/g, "$1")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[*_`~=]+/g, "")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\s+/g, " ")
     .trim();
 }
 
@@ -335,6 +362,63 @@ function smParseMarkdownTable(lines) {
   return { header: rows[0], body: rows.slice(1) };
 }
 
+/** 判断文本是否全部处于引用状态：每个非空行都以 > 开头。 */
+function smIsAllQuoted(text) {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  let hasContent = false;
+  for (const raw of lines) {
+    if (/^\s*$/.test(raw)) continue; // 跳过空行和只有空格的行
+    const line = raw.trim();
+    hasContent = true;
+    if (!line.startsWith(">")) return false;
+  }
+  return hasContent;
+}
+
+/** 智能单层引用整理：剥掉已有 > 层级后统一加单层 >，行间用空 > 松散分隔。 */
+function smSmartQuote(text) {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  let i = 0;
+  while (i < lines.length && lines[i].trim() === "") i++;
+  let j = lines.length;
+  while (j > i && lines[j - 1].trim() === "") j--;
+
+  const trailing = lines.slice(j);
+  const content = [];
+  for (let k = i; k < j; k++) {
+    if (/^\s*$/.test(lines[k])) continue;
+    const line = lines[k].trim();
+    const stripped = line.replace(/^>+/, "").trim();
+    if (stripped === "") continue;
+    content.push(stripped);
+  }
+  if (content.length === 0) return text;
+
+  const quoted = content.map((line) => `> ${line}`).join("\n>\n");
+  return [quoted, ...trailing].join("\n");
+}
+
+/** 把已全部引用的多行内容合并成同一行引用。 */
+function smMergeQuote(text) {
+  const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const content = [];
+  const trailingEmpty = [];
+  for (const raw of lines) {
+    if (/^\s*$/.test(raw)) continue;
+    const start = raw.trimStart();
+    if (!start.startsWith(">")) continue;
+    const stripped = start.replace(/^>+/, "").replace(/^\s/, "").trimEnd();
+    if (stripped === "") {
+      trailingEmpty.push(start);
+    } else {
+      content.push(stripped);
+      trailingEmpty.length = 0;
+    }
+  }
+  const head = `> ${content.join("")}`;
+  return [head, ...trailingEmpty].join("\n");
+}
+
 function smFindSection(lines, cursorLine, codeMask) {
   const mask = codeMask || smComputeCodeMask(lines);
   const current = Math.max(0, Math.min(cursorLine, lines.length - 1));
@@ -389,25 +473,16 @@ function smFrontmatterEndLine(lines) {
   return 0;
 }
 
-/** 把两个文本块按指定空行数拼在一起：裁掉接缝两侧原有的空行，再插入指定数量的空行。 */
-function smJoinBlocksWithBlanks(beforeLines, afterLines, blankCount) {
-  const head = smTrimTrailingBlanks(beforeLines);
-  const tail = smTrimLeadingBlanks(afterLines);
-  const out = [...head];
-  out.push(...smBlankLines(blankCount));
-  out.push(...tail);
-  return out;
-}
-
 function smClampBlankLines(value) {
   const count = Math.round(Number(value));
   if (!Number.isFinite(count)) return 3;
-  return Math.max(0, Math.min(10, count));
+  return Math.max(0, Math.min(6, count));
 }
 
 // ===== JD 编号检查 =====
 const JD_FIRST_DIGIT = "(0[1-9]|[1-9][0-9])";
 const JD_SECOND_DIGIT = "[0-9]{2}";
+const JD_SECOND_SUFFIX = "[A-Z]?";
 
 function jdFolderPrefix(folder) {
   if (!folder || typeof folder.name !== "string") return null;
@@ -417,7 +492,7 @@ function jdFolderPrefix(folder) {
 
 function jdCheckFileName(name, parentFolder) {
   const prefix = jdFolderPrefix(parentFolder) || JD_FIRST_DIGIT;
-  const full = new RegExp(`^${prefix}@@${JD_SECOND_DIGIT}_.+$`);
+  const full = new RegExp(`^${prefix}@@${JD_SECOND_DIGIT}${JD_SECOND_SUFFIX}_.+$`);
   const short = new RegExp(`^${prefix}_.+$`);
   return full.test(name) || short.test(name);
 }
@@ -445,6 +520,29 @@ class NotePickerModal extends FuzzySuggestModal {
   }
 }
 
+/** 引用边框小组件：在引用标记处渲染一条自包含的竖线。 */
+class QuoteBorderWidget {
+  constructor() {
+    this.span = null;
+  }
+
+  eq(other) {
+    return other instanceof QuoteBorderWidget;
+  }
+
+  toDOM() {
+    if (!this.span) {
+      this.span = document.createElement("span");
+      this.span.className = "valar-inline-quote-border";
+    }
+    return this.span;
+  }
+
+  ignoreEvent() {
+    return false;
+  }
+}
+
 module.exports = class ValarStyleEnhancementPlugin extends Plugin {
   async onload() {
     this.settings = { ...DEFAULT_SETTINGS, ...(await this.loadData() || {}) };
@@ -460,9 +558,40 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.refreshQueued = false;
     this.statusBarItem = this.addStatusBarItem();
     this.statusBarItem.addClass("valar-style-enhancement");
+    this.statsSegmentEl = this.statusBarItem.createSpan({ cls: "valar-stats-segment" });
+    this.linksSegmentEl = this.statusBarItem.createSpan({ cls: "valar-links-segment" });
+    this.linksSegmentEl.setAttribute("aria-label", "打开反向链接");
+    this.linksSegmentEl.setAttribute("title", "打开反向链接");
     this.registerDomEvent(this.statusBarItem, "click", () => {
       void this.toggleDisplayMode();
     });
+    this.registerDomEvent(this.linksSegmentEl, "click", (event) => {
+      event.stopPropagation();
+      this.openBacklinksForActiveFile();
+    });
+
+    this.modeActionEls = [];
+    this.register(() => {
+      for (const el of this.modeActionEls) el.remove();
+      this.modeActionEls = [];
+    });
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () =>
+        this.refreshModeSwitcherButtons()
+      )
+    );
+    this.registerEvent(
+      this.app.workspace.on("file-open", () =>
+        this.refreshModeSwitcherButtons()
+      )
+    );
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", () => {
+        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+        if (view) this.updateModeSwitcherIcon(view);
+      })
+    );
+    this.app.workspace.onLayoutReady(() => this.refreshModeSwitcherButtons());
 
     this.addSettingTab(new ValarStyleEnhancementSettingTab(this.app, this));
     this.addCommand({
@@ -502,6 +631,12 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     });
 
     this.addCommand({
+      id: "selection-to-new-file",
+      name: "所选内容新建文件",
+      editorCallback: (editor, view) => this.runSelectionToNewFile(editor, view),
+    });
+
+    this.addCommand({
       id: "move-heading-to-top",
       name: "当前章节移动到顶部",
       editorCallback: (editor, view) => this.runMoveHeadingTo("top", editor, view),
@@ -511,6 +646,12 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       id: "move-heading-to-tail",
       name: "当前章节移动到尾部",
       editorCallback: (editor, view) => this.runMoveHeadingTo("tail", editor, view),
+    });
+
+    this.addCommand({
+      id: "format-quote",
+      name: "引用整理",
+      editorCallback: (editor) => this.formatQuote(editor),
     });
 
     this.registerEvent(
@@ -537,7 +678,9 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
         if (!view || !view.file) return;
 
         const selection = editor.getSelection();
-        if (selection && selection.trim() !== "") {
+        const hasSelection = !!selection && selection.trim() !== "";
+
+        if (hasSelection) {
           menu.addItem((item) =>
             item
               .setSection("selection")
@@ -554,23 +697,73 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
           );
         }
 
-        const lineText = editor.getLine(editor.getCursor().line);
-        if (smHeadingLevel(lineText) === null) return;
-
-        menu.addItem((item) =>
-          item
-            .setTitle("当前章节移动到顶部")
-            .setIcon("arrow-up-to-line")
-            .onClick(() => this.runMoveHeadingTo("top", editor, view))
-        );
-        menu.addItem((item) =>
-          item
-            .setTitle("当前章节移动到尾部")
-            .setIcon("arrow-down-to-line")
-            .onClick(() => this.runMoveHeadingTo("tail", editor, view))
-        );
+        if (hasSelection) {
+          menu.addItem((item) =>
+            item
+              .setTitle("所选内容新建文件")
+              .setIcon("file-plus")
+              .onClick(() => this.runSelectionToNewFile(editor, view))
+          );
+        }
       })
     );
+
+    this.registerDomEvent(document, "contextmenu", (event) =>
+      this.onOutlineContextMenu(event)
+    );
+
+    this.outlineStampObserver = new MutationObserver(() =>
+      this.scheduleOutlineStamp()
+    );
+    this.register(() => {
+      this.outlineStampObserver.disconnect();
+      if (this.outlineStampTimer) clearTimeout(this.outlineStampTimer);
+      document.body.classList.remove(OUTLINE_ENHANCE_CLASS);
+    });
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () => {
+        this.observeOutlineViews();
+        this.scheduleOutlineStamp();
+      })
+    );
+    this.registerEvent(
+      this.app.metadataCache.on("changed", () => this.scheduleOutlineStamp())
+    );
+    this.updateOutlineEnhanceClass();
+    this.observeOutlineViews();
+    this.scheduleOutlineStamp();
+
+    this.registerEvent(
+      this.app.workspace.on("editor-selection-change", () =>
+        this.scheduleOutlineLenHint()
+      )
+    );
+    this.registerEvent(
+      this.app.workspace.on("editor-change", () =>
+        this.scheduleOutlineLenHint()
+      )
+    );
+    this.registerEvent(
+      this.app.workspace.on("active-leaf-change", () =>
+        this.scheduleOutlineLenHint()
+      )
+    );
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () =>
+        this.scheduleOutlineLenHint()
+      )
+    );
+    this.register(() => {
+      if (this.outlineLenHintTimer) clearTimeout(this.outlineLenHintTimer);
+      this.clearOutlineLenHint();
+    });
+    this.scheduleOutlineLenHint();
+
+    this.register(() => {
+      document.body.classList.remove(LIST_ENHANCE_CLASS);
+    });
+    this.updateListEnhanceClass();
+    this.registerListQuoteExtensions();
 
     this.registerEvent(
       this.app.workspace.on("editor-menu", (menu, editor) => {
@@ -644,10 +837,16 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       })
     );
 
+    this.registerEvent(
+      this.app.metadataCache.on("resolved", () => {
+        this.refreshLinksSegment();
+      })
+    );
+
     this.restartRefreshTimer();
     this.register(() => this.stopRefreshTimer());
-    this.restartPhenologyTimer();
-    this.register(() => this.stopPhenologyTimer());
+    this.restartGlobalRefreshTimer();
+    this.register(() => this.stopGlobalRefreshTimer());
 
     this.app.workspace.onLayoutReady(() => {
       this.hideOfficialNoteComposer();
@@ -659,12 +858,14 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     // ===== 文件目录自动换行 =====
     this.applyWrapStyle();
     this.wrapMutationObserver = new MutationObserver(() => {
+      if (this.applyingNavTail) return;
       this.scheduleWrapRefresh();
       this.scheduleNavTailApply();
     });
 
     this.register(() => {
       this.wrapMutationObserver.disconnect();
+      if (this.wrapRefreshTimer) clearTimeout(this.wrapRefreshTimer);
       document.body.classList.remove(WRAP_EDIT_CLASS);
       document.getElementById(WRAP_STYLE_ID)?.remove();
     });
@@ -685,7 +886,9 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.folderCountMap = new Map();
     this.childCountMap = new Map();
     this.phenologyMap = new Map();
+    this.folderMetricsNeedJd = false;
     this.register(() => {
+      if (this.folderMetricsTimer) clearTimeout(this.folderMetricsTimer);
       document.getElementById(FOLDER_METRICS_STYLE_ID)?.remove();
     });
 
@@ -698,19 +901,33 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.register(() => {
       this.clearNavTail();
     });
-    this.registerEvent(this.app.vault.on("create", () => this.scheduleNavTailRefresh()));
-    this.registerEvent(this.app.vault.on("modify", () => this.scheduleNavTailRefresh()));
-    this.registerEvent(this.app.vault.on("rename", () => this.scheduleNavTailRefresh()));
-    this.registerEvent(this.app.vault.on("delete", () => this.scheduleNavTailRefresh()));
+    this.registerEvent(
+      this.app.vault.on("create", (file) =>
+        this.scheduleFolderMetricsRefresh(file && file.path)
+      )
+    );
+    this.registerEvent(
+      this.app.vault.on("rename", (file) =>
+        this.scheduleFolderMetricsRefresh(file && file.path)
+      )
+    );
+    this.registerEvent(
+      this.app.vault.on("delete", (file) =>
+        this.scheduleFolderMetricsRefresh(file && file.path)
+      )
+    );
 
     // ===== 标签页统一 =====
+    this.cachedDoubleCharWidth = 0;
+    this.lastTabStyle = null;
+    this.tabLayoutNeedFull = false;
     this.register(() => {
       if (this.tabLayoutTimer) clearTimeout(this.tabLayoutTimer);
       document.getElementById(TAB_UNIFICATION_STYLE_ID)?.remove();
       this.clearTabBarState();
     });
 
-    const tabClickHandler = (evt) => this.handleFileExplorerClick(evt);
+    const tabClickHandler = (evt) => this.handleTabUnificationClick(evt);
     document.addEventListener("click", tabClickHandler, true);
     document.addEventListener("auxclick", tabClickHandler, true);
     this.register(() => {
@@ -718,23 +935,40 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       document.removeEventListener("auxclick", tabClickHandler, true);
     });
 
-    const tabResizeHandler = () => this.scheduleTabLayout();
+    const tabResizeHandler = () => {
+      this.invalidateTabMetrics();
+      this.scheduleTabLayout("full");
+    };
     window.addEventListener("resize", tabResizeHandler);
     this.register(() => window.removeEventListener("resize", tabResizeHandler));
 
     this.registerEvent(
-      this.app.workspace.on("layout-change", () => this.scheduleTabLayout())
+      this.app.workspace.on("layout-change", () => this.scheduleTabLayout("full"))
     );
     this.registerEvent(
-      this.app.workspace.on("active-leaf-change", () => this.scheduleTabLayout())
+      this.app.workspace.on("active-leaf-change", () => this.scheduleTabLayout("tabs"))
     );
     this.registerEvent(
-      this.app.workspace.on("css-change", () => this.scheduleTabLayout())
+      this.app.workspace.on("file-open", () => this.scheduleTabLayout("tabs"))
     );
-    this.app.workspace.onLayoutReady(() => this.refreshTabUnification());
+    this.registerEvent(
+      this.app.workspace.on("css-change", () => {
+        this.invalidateTabMetrics();
+        this.scheduleTabLayout("full");
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on("rename", () => this.scheduleTabLayout("tabs"))
+    );
+    this.register(() => this.stopStartupTabSortScans());
+    this.app.workspace.onLayoutReady(() => {
+      this.refreshTabUnification();
+      this.startupTabSortScans();
+    });
 
     // ===== 按钮样式调整 =====
     this.register(() => {
+      if (this.buttonStyleRefreshTimer) clearTimeout(this.buttonStyleRefreshTimer);
       document.getElementById(BUTTON_STYLE_STYLE_ID)?.remove();
       this.teardownTitlebarTooltipSuppressor();
       this.teardownTitlebarContainerObserver();
@@ -792,6 +1026,7 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
   }
 
   measureDoubleCharWidth() {
+    if (this.cachedDoubleCharWidth > 0) return this.cachedDoubleCharWidth;
     const sample = document.querySelector(".mod-root .workspace-tab-header-inner-title");
     const el = document.createElement("span");
     el.style.cssText =
@@ -807,7 +1042,8 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     document.body.appendChild(el);
     const width = el.getBoundingClientRect().width;
     el.remove();
-    return width > 0 ? width : 32;
+    this.cachedDoubleCharWidth = width > 0 ? width : 32;
+    return this.cachedDoubleCharWidth;
   }
 
   computeMaxTabs(leaf) {
@@ -833,29 +1069,129 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     return leaf;
   }
 
-  handleFileExplorerClick(evt) {
+  handleTabUnificationClick(evt) {
     if (!this.settings.tabUnificationEnabled) return;
     if (evt.button !== 0 && evt.button !== 1) return;
     const target = evt.target instanceof Element ? evt.target : null;
     if (!target) return;
-    if (target.closest("button, .clickable-icon, .nav-file-tag, input")) return;
-    const title = target.closest(".nav-file-title");
-    if (!title) return;
-    const path = title.getAttribute("data-path");
-    if (!path) return;
-    const file = this.app.vault.getAbstractFileByPath(path);
-    if (!(file instanceof TFile)) return;
 
-    evt.preventDefault();
-    evt.stopPropagation();
-
-    const mode = this.settings.tabUnificationMode;
-    const isNew = evt.button === 0 ? mode === "B" : mode === "A";
-    if (isNew) {
-      void this.openFileNew(file);
-    } else {
-      void this.openFileReuse(file);
+    const anchor = target.closest("a");
+    if (anchor) {
+      const resolved = this.resolveAnchorTarget(anchor);
+      if (resolved) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        void this.openResolvedByMode(evt.button, resolved);
+        return;
+      }
     }
+
+    if (!target.closest("button, .clickable-icon, .nav-file-tag, input")) {
+      const pathEl = target.closest("[data-path]");
+      if (pathEl) {
+        const path = pathEl.getAttribute("data-path");
+        const file = path ? this.app.vault.getAbstractFileByPath(path) : null;
+        if (file instanceof TFile) {
+          evt.preventDefault();
+          evt.stopPropagation();
+          void this.openTabByMode(evt.button, file);
+          return;
+        }
+      }
+    }
+
+    const searchResult = target.closest(".search-result");
+    if (searchResult) {
+      const file = this.resolveSearchResultFile(searchResult);
+      if (file) {
+        evt.preventDefault();
+        evt.stopPropagation();
+        void this.openTabByMode(evt.button, file);
+      }
+    }
+  }
+
+  openTabByMode(button, file) {
+    const mode = this.settings.tabUnificationMode;
+    const isNew = button === 0 ? mode === "B" : mode === "A";
+    return isNew ? this.openFileNew(file) : this.openFileReuse(file);
+  }
+
+  resolveAnchorTarget(anchor) {
+    let raw = anchor.getAttribute("data-href") || anchor.getAttribute("href") || "";
+    if (!raw) return null;
+
+    // app:// 链接：提取库内路径
+    if (raw.startsWith("app://")) {
+      const marker = "app://obsidian.md/";
+      if (!raw.startsWith(marker)) return null;
+      raw = raw.slice(marker.length);
+    }
+
+    // 外部 URL 不处理
+    if (/^(https?:|mailto:|ftp:|javascript:|data:)/i.test(raw)) return null;
+
+    const sourcePath = this.app.workspace.getActiveFile()?.path || "";
+    const hashIndex = raw.indexOf("#");
+    const pathPart = hashIndex >= 0 ? raw.slice(0, hashIndex) : raw;
+    const subpath = hashIndex >= 0 ? raw.slice(hashIndex + 1) : "";
+
+    let cleaned = pathPart;
+    try {
+      cleaned = decodeURIComponent(pathPart);
+    } catch (error) {
+      cleaned = pathPart;
+    }
+    cleaned = cleaned.trim();
+    if (!cleaned) return null;
+
+    const file = this.resolveLinkTarget(cleaned, sourcePath);
+    if (!(file instanceof TFile)) return null;
+    return { file, subpath, path: cleaned, sourcePath };
+  }
+
+  async openResolvedByMode(button, resolved) {
+    const { file, subpath, path, sourcePath } = resolved;
+    await this.openTabByMode(button, file);
+    if (subpath && this.app.workspace.getActiveFile()?.path === file.path) {
+      const linktext = `${path}#${subpath}`;
+      await this.app.workspace.openLinkText(linktext, sourcePath, false);
+    }
+  }
+
+  resolveLinkTarget(rawPath, sourcePath) {
+    let cleaned = rawPath || "";
+    try {
+      cleaned = decodeURIComponent(cleaned);
+    } catch (error) {
+      cleaned = rawPath;
+    }
+    cleaned = cleaned.trim();
+    if (!cleaned) return null;
+
+    let file = this.app.vault.getAbstractFileByPath(cleaned);
+    if (file instanceof TFile) return file;
+
+    file = this.app.metadataCache.getFirstLinkpathDest(cleaned, sourcePath || "");
+    if (file instanceof TFile) return file;
+
+    file = this.app.metadataCache.getFirstLinkpathDest(
+      cleaned.replace(/\.md$/i, ""),
+      sourcePath || ""
+    );
+    return file instanceof TFile ? file : null;
+  }
+
+  resolveSearchResultFile(searchResult) {
+    const title = searchResult.querySelector(
+      ".tree-item-self.search-result-file-title .tree-item-inner"
+    );
+    if (!title) return null;
+    const text = title.innerText.trim();
+    if (!text) return null;
+    const linkpath = text.replace(/\.md$/i, "");
+    const file = this.app.metadataCache.getFirstLinkpathDest(linkpath, "");
+    return file instanceof TFile ? file : null;
   }
 
   async openFileNew(file) {
@@ -900,23 +1236,43 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.scheduleTabLayout();
   }
 
-  scheduleTabLayout() {
+  invalidateTabMetrics() {
+    this.cachedDoubleCharWidth = 0;
+    this.lastTabStyle = null;
+  }
+
+  scheduleTabLayout(reason = "full") {
+    this.tabLayoutNeedFull = this.tabLayoutNeedFull || reason === "full";
     if (this.tabLayoutTimer) clearTimeout(this.tabLayoutTimer);
     this.tabLayoutTimer = window.setTimeout(() => {
       this.tabLayoutTimer = null;
-      this.refreshTabUnification();
+      const needFull = this.tabLayoutNeedFull;
+      this.tabLayoutNeedFull = false;
+      this.refreshTabUnification(needFull);
     }, 120);
   }
 
-  refreshTabUnification() {
+  refreshTabUnification(full = true) {
     if (!this.settings.tabUnificationEnabled) {
       this.upsertStyle(TAB_UNIFICATION_STYLE_ID, "");
+      this.lastTabStyle = null;
+      this.cachedDoubleCharWidth = 0;
       this.clearTabBarState();
       return;
     }
-    this.upsertStyle(TAB_UNIFICATION_STYLE_ID, this.buildTabUnificationStyle());
+    if (full) {
+      const style = this.buildTabUnificationStyle();
+      if (style !== this.lastTabStyle) {
+        this.upsertStyle(TAB_UNIFICATION_STYLE_ID, style);
+        this.lastTabStyle = style;
+      }
+    }
     window.requestAnimationFrame(() => {
-      this.updateTabBarState();
+      if (full) {
+        this.updateTabBarState();
+        this.markRowLastTabs();
+      }
+      this.applyTabAutoSort();
     });
   }
 
@@ -930,9 +1286,180 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       ".mod-root .workspace-tab-header-container-inner { flex: 1 1 auto; flex-wrap: wrap; overflow: visible; }",
       ".mod-root .workspace-tab-header-spacer { flex-grow: 0; }",
       ".mod-root .workspace-tab-header { flex: 0 0 var(--valar-tab-width) !important; height: calc(var(--header-height) - 7px); }",
+      ".mod-root .workspace-tab-header.valar-row-last { flex-grow: 1 !important; }",
       ".mod-root .workspace-tab-header-new-tab, .mod-root .workspace-tab-header-tab-list { align-self: flex-start; height: calc(var(--header-height) - 7px); }",
       ".valar-tab-new-disabled { opacity: 0.4; pointer-events: none; }",
     ].join("\n");
+  }
+
+  markRowLastTabs() {
+    const tabWidth = Math.round(
+      this.settings.tabUnificationTabUnits * this.measureDoubleCharWidth()
+    );
+    for (const inner of document.querySelectorAll(
+      ".mod-root .workspace-tab-header-container-inner"
+    )) {
+      const tabs = Array.from(inner.children).filter((el) =>
+        el.classList.contains("workspace-tab-header")
+      );
+      if (tabs.length === 0) continue;
+
+      const rows = [];
+      for (const tab of tabs) {
+        const top = Math.round(tab.offsetTop);
+        const row = rows[rows.length - 1];
+        if (!row || row.top !== top) rows.push({ top, tabs: [tab] });
+        else row.tabs.push(tab);
+      }
+
+      const style = window.getComputedStyle(inner);
+      const available =
+        inner.clientWidth -
+        parseFloat(style.paddingLeft || "0") -
+        parseFloat(style.paddingRight || "0");
+      const perRow =
+        tabWidth > 0 && available > 0
+          ? Math.max(1, Math.floor(available / tabWidth))
+          : 1;
+
+      for (const row of rows) {
+        const absorb = row.tabs.length >= perRow;
+        row.tabs.forEach((tab, index) => {
+          tab.classList.toggle(
+            "valar-row-last",
+            absorb && index === row.tabs.length - 1
+          );
+        });
+      }
+    }
+  }
+
+  tabAutoSortActive() {
+    return (
+      this.settings.tabUnificationEnabled &&
+      this.settings.tabAutoSortEnabled &&
+      this.settings.jdCheckEnabled
+    );
+  }
+
+  tabSortPass(file) {
+    if (!(file instanceof TFile)) return false;
+    const parts = file.path.split("/");
+    if (parts.length > 2) return false;
+    return jdCheckFileName(file.name, file.parent);
+  }
+
+  tabFileForLeaf(child) {
+    const view = child && child.view;
+    if (view && view.file) return view.file;
+    try {
+      const state = child && child.getViewState ? child.getViewState() : null;
+      const filePath = state && state.state && state.state.file;
+      if (typeof filePath === "string") {
+        const file = this.app.vault.getAbstractFileByPath(filePath);
+        if (file instanceof TFile) return file;
+      }
+    } catch (error) {
+      /* 忽略未就绪标签页的状态读取失败 */
+    }
+    return null;
+  }
+
+  startupTabSortScans() {
+    this.stopStartupTabSortScans();
+    const delays = [400, 1200, 3000, 7000];
+    this.startupTabSortTimers = delays.map((delay) =>
+      window.setTimeout(() => {
+        if (this.tabAutoSortActive()) this.applyTabAutoSort();
+      }, delay)
+    );
+  }
+
+  stopStartupTabSortScans() {
+    if (this.startupTabSortTimers) {
+      for (const timer of this.startupTabSortTimers) window.clearTimeout(timer);
+      this.startupTabSortTimers = [];
+    }
+  }
+
+  applyTabAutoSort() {
+    const active = this.tabAutoSortActive();
+    const seen = new Set();
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      if (!leaf.parent || seen.has(leaf.parent)) continue;
+      seen.add(leaf.parent);
+      const group = leaf.parent;
+      const children = group.children || [];
+      if (children.length === 0) continue;
+
+      if (!active) {
+        this.markSortedTabs(group, null);
+        continue;
+      }
+
+      const passing = [];
+      const others = [];
+      for (const child of children) {
+        const file = this.tabFileForLeaf(child);
+        if (this.tabSortPass(file)) passing.push(child);
+        else others.push(child);
+      }
+      if (passing.length > 0) {
+        passing.sort((a, b) =>
+          String(this.tabFileForLeaf(a).name).localeCompare(
+            String(this.tabFileForLeaf(b).name),
+            "zh",
+            { numeric: true, sensitivity: "base" }
+          )
+        );
+        if (this.reorderTabGroup(group, [...passing, ...others])) {
+          this.scheduleTabLayout("full");
+        }
+      }
+      this.markSortedTabs(group, new Set(passing));
+    }
+  }
+
+  markSortedTabs(group, passingSet) {
+    for (const child of group.children || []) {
+      const tabEl = child && child.tabHeaderEl;
+      if (!tabEl) continue;
+      tabEl.classList.toggle(
+        "valar-tab-sorted",
+        !!passingSet && passingSet.has(child)
+      );
+    }
+  }
+
+  reorderTabGroup(group, desired) {
+    const children = group.children;
+    const currentChild = children[group.currentTab] || null;
+    let changed = false;
+    for (let i = 0; i < desired.length; i++) {
+      const target = desired[i];
+      const from = children.indexOf(target);
+      if (from === -1 || from === i) continue;
+      children.splice(from, 1);
+      children.splice(i, 0, target);
+      changed = true;
+    }
+    if (!changed) return false;
+    if (currentChild) {
+      group.currentTab = Math.max(0, children.indexOf(currentChild));
+    }
+    if (typeof group.updateTabDisplay === "function") {
+      try {
+        group.updateTabDisplay();
+      } catch (error) {
+        console.error("[valar-style-enhancement] 标签页自动排序失败", error);
+      }
+    }
+    try {
+      this.app.workspace.requestSaveLayout();
+    } catch (error) {
+      /* 忽略布局保存失败 */
+    }
+    return true;
   }
 
   updateTabBarState() {
@@ -965,6 +1492,12 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
         newTab.removeAttribute("aria-disabled");
       }
     }
+    for (const tab of document.querySelectorAll(".workspace-tab-header.valar-row-last")) {
+      tab.classList.remove("valar-row-last");
+    }
+    for (const tab of document.querySelectorAll(".workspace-tab-header.valar-tab-sorted")) {
+      tab.classList.remove("valar-tab-sorted");
+    }
   }
 
   // ===== 按钮样式调整 =====
@@ -976,7 +1509,6 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     for (const el of buttons) {
       if (this.titlebarButtonOriginals.has(el)) continue;
       this.titlebarButtonOriginals.set(el, {
-        html: el.innerHTML,
         ariaLabel: el.getAttribute("aria-label"),
         title: el.getAttribute("title"),
       });
@@ -997,12 +1529,6 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
   }
 
   applyButtonStyle() {
-    const minimizeButtons = document.querySelectorAll(".titlebar-button.mod-minimize");
-    for (const el of minimizeButtons) {
-      if (!el.querySelector(".valar-minimize-glyph")) {
-        el.innerHTML = '<span class="valar-minimize-glyph">⤓</span>';
-      }
-    }
     const buttons = document.querySelectorAll(
       ".titlebar-button.mod-minimize, .titlebar-button.mod-maximize, .titlebar-button.mod-close"
     );
@@ -1017,9 +1543,6 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.teardownTitlebarTooltipSuppressor();
     if (!this.titlebarButtonOriginals) return;
     for (const [el, info] of this.titlebarButtonOriginals) {
-      if (el.classList.contains("mod-minimize") && info.html != null) {
-        el.innerHTML = info.html;
-      }
       if (info.ariaLabel != null) el.setAttribute("aria-label", info.ariaLabel);
       else el.removeAttribute("aria-label");
       if (info.title != null) el.setAttribute("title", info.title);
@@ -1103,9 +1626,9 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       document.querySelector(".titlebar .titlebar-button-container.mod-right") ||
       document.querySelector(".titlebar-button-container.mod-right");
     if (container && container.clientHeight > 0) {
-      return Math.round(container.clientHeight * 1.4);
+      return Math.round(container.clientHeight * 1.6);
     }
-    return 42;
+    return 48;
   }
 
   buildButtonStyleCss() {
@@ -1113,14 +1636,15 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     return [
       `body.mod-windows { --frame-right-space: ${frameRightSpace}px; }`,
       "body.mod-windows .titlebar-button-container.mod-right .titlebar-button { padding: 0; height: 100%; justify-content: center; align-items: center; }",
-      "body.mod-windows .titlebar-button-container.mod-right .titlebar-button.mod-minimize { width: calc(var(--valar-btn-size, 30px) * 0.4); }",
+      "body.mod-windows .titlebar-button-container.mod-right .titlebar-button.mod-minimize { width: calc(var(--valar-btn-size, 30px) * 0.6); }",
       "body.mod-windows .titlebar-button-container.mod-right .titlebar-button.mod-maximize { width: var(--valar-btn-size, 30px); height: var(--valar-btn-size, 30px); clip-path: polygon(0 0, 100% 0, 0 100%); justify-content: flex-start; align-items: flex-start; padding: 2px 0 0 2px; }",
       "body.mod-windows .titlebar-button-container.mod-right .titlebar-button.mod-close { width: var(--valar-btn-size, 30px); height: var(--valar-btn-size, 30px); clip-path: polygon(100% 0, 100% 100%, 0 100%); justify-content: flex-end; align-items: flex-end; padding: 0 2px 2px 0; margin-left: calc(var(--valar-btn-size, 30px) * -1); }",
       "body.mod-windows .titlebar-button-container.mod-right .titlebar-button { box-shadow: inset 0 1px 0 rgba(255,255,255,0.20), inset 0 -1px 0 rgba(0,0,0,0.30); }",
       "body.mod-windows .titlebar-button-container.mod-right .titlebar-button.mod-minimize:hover, body.mod-windows .titlebar-button-container.mod-right .titlebar-button.mod-maximize:hover { background-color: rgba(255,255,255,0.12); }",
       "body.mod-windows .titlebar-button-container.mod-right .titlebar-button.mod-close:hover { background-color: var(--background-modifier-error); }",
       "body.mod-windows .titlebar-button-container.mod-right .titlebar-button.mod-close:hover .svg-icon { fill: #fff; stroke: #fff; }",
-      "body.mod-windows .titlebar-button-container.mod-right .titlebar-button.mod-minimize .valar-minimize-glyph { font-size: 11px; line-height: 1; }",
+      "body.mod-windows .titlebar-button-container.mod-right .titlebar-button.mod-minimize svg { display: none; }",
+      "body.mod-windows .titlebar-button-container.mod-right .titlebar-button.mod-minimize::after { content: '⤓'; font-size: 12px; line-height: 1; }",
     ].join("\n");
   }
 
@@ -1156,12 +1680,20 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.settings.refreshSeconds = Number.isFinite(seconds)
       ? Math.min(3600, Math.max(1, Math.round(seconds)))
       : DEFAULT_SETTINGS.refreshSeconds;
+    const globalMinutes = Number(this.settings.globalRefreshMinutes);
+    this.settings.globalRefreshMinutes = Number.isFinite(globalMinutes)
+      ? Math.min(30, Math.max(5, Math.round(globalMinutes)))
+      : DEFAULT_SETTINGS.globalRefreshMinutes;
 
     this.settings.fileExplorerWrap = this.settings.fileExplorerWrap !== false;
     this.settings.wrapOnEdit = this.settings.wrapOnEdit !== false;
+    this.settings.statusBarBacklinksEnabled =
+      this.settings.statusBarBacklinksEnabled !== false;
     this.settings.folderWorkspacesEnabled = this.settings.folderWorkspacesEnabled !== false;
     this.settings.sectionMoverEnabled = this.settings.sectionMoverEnabled !== false;
     this.settings.sectionMoverBlankLines = smClampBlankLines(this.settings.sectionMoverBlankLines);
+    this.settings.outlineLenHintEnabled =
+      this.settings.outlineLenHintEnabled !== false;
     this.settings.noteComposerReplacement =
       ["link", "embed", "none"].includes(this.settings.noteComposerReplacement)
         ? this.settings.noteComposerReplacement
@@ -1200,6 +1732,8 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.settings.shareEnabled = this.settings.shareEnabled !== false;
     this.settings.tabUnificationEnabled =
       this.settings.tabUnificationEnabled !== false;
+    this.settings.tabAutoSortEnabled =
+      this.settings.tabAutoSortEnabled !== false;
     const maxRows = Number(this.settings.tabUnificationMaxRows);
     this.settings.tabUnificationMaxRows = [1, 2, 3].includes(maxRows)
       ? maxRows
@@ -1211,6 +1745,14 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.settings.tabUnificationMode =
       this.settings.tabUnificationMode === "B" ? "B" : "A";
     this.settings.buttonStyleEnabled = this.settings.buttonStyleEnabled !== false;
+    this.settings.statusUnderlineEnabled =
+      this.settings.statusUnderlineEnabled === true;
+    this.settings.modeSwitcherEnabled =
+      this.settings.modeSwitcherEnabled !== false;
+    this.settings.quoteFormatEnabled =
+      this.settings.quoteFormatEnabled !== false;
+    this.settings.listQuoteEnterEnabled =
+      this.settings.listQuoteEnterEnabled !== false;
     const minChars = Number(this.settings.wrapMinChars);
     this.settings.wrapMinChars = Number.isFinite(minChars)
       ? Math.max(0, Math.round(minChars))
@@ -1221,7 +1763,6 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.stopRefreshTimer();
     this.refreshTimer = window.setInterval(() => {
       this.refresh();
-      this.refreshFolderMetrics();
     }, this.settings.refreshSeconds * 1000);
   }
 
@@ -1241,17 +1782,24 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     }
   }
 
-  restartPhenologyTimer() {
-    this.stopPhenologyTimer();
-    this.phenologyTimer = window.setInterval(() => {
-      this.refreshPhenology();
-    }, 30 * 60 * 1000);
+  runGlobalRefresh() {
+    if (this.settings.jdCheckEnabled) this.refreshJdCheck();
+    if (this.settings.phenologyEnabled) this.refreshPhenology();
   }
 
-  stopPhenologyTimer() {
-    if (this.phenologyTimer !== undefined) {
-      window.clearInterval(this.phenologyTimer);
-      this.phenologyTimer = undefined;
+  restartGlobalRefreshTimer() {
+    this.stopGlobalRefreshTimer();
+    const minutes =
+      this.settings.globalRefreshMinutes || DEFAULT_SETTINGS.globalRefreshMinutes;
+    this.globalRefreshTimer = window.setInterval(() => {
+      this.runGlobalRefresh();
+    }, minutes * 60 * 1000);
+  }
+
+  stopGlobalRefreshTimer() {
+    if (this.globalRefreshTimer !== undefined) {
+      window.clearInterval(this.globalRefreshTimer);
+      this.globalRefreshTimer = undefined;
     }
   }
 
@@ -1259,6 +1807,7 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.normaliseSettings();
     await this.saveData(this.settings);
     this.restartRefreshTimer();
+    this.restartGlobalRefreshTimer();
     this.isDirty = true;
     this.queueRefresh();
     this.refreshWrap();
@@ -1267,11 +1816,51 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.refreshPhenology();
     this.refreshTabUnification();
     this.refreshButtonStyle();
+    this.updateOutlineEnhanceClass();
+    this.scheduleOutlineStamp();
+    this.refreshModeSwitcherButtons();
+    this.scheduleOutlineLenHint();
+    this.updateListEnhanceClass();
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const cm = leaf.view && leaf.view.editor && leaf.view.editor.cm;
+      if (cm && typeof cm.dispatch === "function") cm.dispatch({});
+    }
   }
 
   async toggleDisplayMode() {
     this.settings.displayMode = this.settings.displayMode === "exact" ? "thousands" : "exact";
     await this.saveSettings();
+  }
+
+  openBacklinksForActiveFile() {
+    if (!this.app.workspace.getActiveFile()) return;
+    try {
+      this.app.workspace.ensureSideLeaf("backlink", "right", { active: true, reveal: true });
+    } catch (error) {
+      try {
+        this.app.commands.executeCommandById("backlink:open");
+      } catch (error2) {
+        new Notice("反向链接面板不可用");
+      }
+    }
+  }
+
+  updateLinksSegment(file) {
+    if (!this.linksSegmentEl) return;
+    if (!this.settings.statusBarBacklinksEnabled || !file) {
+      this.linksSegmentEl.hide();
+      return;
+    }
+    const backlinks = this.app.metadataCache.getBacklinksForFile(file);
+    const count =
+      backlinks && typeof backlinks.count === "function" ? backlinks.count() : 0;
+    this.linksSegmentEl.setText(`入链 ${count}`);
+    this.linksSegmentEl.show();
+  }
+
+  refreshLinksSegment() {
+    if (!this.statusBarItem || !this.statusBarItem.isConnected) return;
+    this.updateLinksSegment(this.app.workspace.getActiveFile());
   }
 
   refresh() {
@@ -1306,13 +1895,90 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
         displayParts.push(`标题 ${formatHeadingCount(headingCounts)}`);
       }
       const display = displayParts.join(" · ");
-      this.statusBarItem.setText(display);
+      this.statsSegmentEl.setText(display);
+      this.updateLinksSegment(this.app.workspace.getActiveFile());
+      this.updateStatusUnderline(wordCount, characterCount, headingCounts);
       this.isDirty = false;
     } catch (error) {
       console.error("[valar-style-enhancement] refresh failed", error);
       this.isDirty = true;
     } finally {
       this.refreshInProgress = false;
+    }
+  }
+
+  updateStatusUnderline(wordCount, characterCount, headingCounts) {
+    const totalHeadings = headingCounts
+      ? headingCounts.reduce((sum, count) => sum + count, 0)
+      : 0;
+    const warn =
+      this.settings.statusUnderlineEnabled &&
+      (wordCount > 80000 ||
+        characterCount > 120000 ||
+        totalHeadings > 70);
+    this.statusBarItem.toggleClass("valar-status-warn", warn);
+  }
+
+  getViewMode(view) {
+    if (!(view instanceof MarkdownView)) return null;
+    if (view.getMode() === "preview") return "read";
+    const state = view.getState();
+    return state && state.source ? "source" : "live-preview";
+  }
+
+  ensureModeSwitcherButton(view) {
+    if (!this.settings.modeSwitcherEnabled) return;
+    if (!(view instanceof MarkdownView)) return;
+    if (view.valarModeAction) return;
+    const el = view.addAction(
+      VIEW_MODE_ICONS["live-preview"],
+      "切换阅读 / 实时预览",
+      () => void this.toggleViewMode(view)
+    );
+    view.valarModeAction = el;
+    this.modeActionEls.push(el);
+    this.updateModeSwitcherIcon(view);
+  }
+
+  updateModeSwitcherIcon(view) {
+    if (!view || !view.valarModeAction) return;
+    const mode = this.getViewMode(view);
+    setIcon(
+      view.valarModeAction,
+      VIEW_MODE_ICONS[mode] || VIEW_MODE_ICONS["live-preview"]
+    );
+  }
+
+  async toggleViewMode(view) {
+    if (!(view instanceof MarkdownView)) return;
+    const mode = this.getViewMode(view);
+    const next = mode === "read" ? "live-preview" : "read";
+    const state = view.getState();
+    if (next === "read") {
+      state.mode = "preview";
+    } else {
+      state.mode = "source";
+      state.source = false;
+    }
+    await view.leaf.setViewState({ type: view.getViewType(), state });
+    this.updateModeSwitcherIcon(view);
+  }
+
+  refreshModeSwitcherButtons() {
+    if (!this.settings.modeSwitcherEnabled) {
+      for (const el of this.modeActionEls) el.remove();
+      this.modeActionEls = [];
+      for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+        delete leaf.view.valarModeAction;
+      }
+      return;
+    }
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const view = leaf.view;
+      if (view instanceof MarkdownView) {
+        this.ensureModeSwitcherButton(view);
+        this.updateModeSwitcherIcon(view);
+      }
     }
   }
 
@@ -1644,7 +2310,7 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     return JSON.parse(JSON.stringify(value) ?? "null");
   }
 
-  // ===== 笔记重组增强（替代官方「笔记重组」，与官方互斥、不依赖官方） =====
+  // ===== 标题区块+大纲页面增强（替代官方「笔记重组」，与官方互斥、不依赖官方） =====
   isNoteComposerEnabled() {
     return this.settings.sectionMoverEnabled !== false;
   }
@@ -1675,7 +2341,7 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
 
   runMergeTo(direction) {
     if (!this.isNoteComposerEnabled()) {
-      new Notice("笔记重组增强未启用，请到设置里打开「D 笔记重组增强」。");
+      new Notice("标题区块+大纲页面增强未启用，请到设置里打开「D 标题区块+大纲页面增强」。");
       return;
     }
     const source = this.app.workspace.getActiveFile();
@@ -1701,7 +2367,7 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
 
   runMoveSelectionTo(direction, editor, view) {
     if (!this.isNoteComposerEnabled()) {
-      new Notice("笔记重组增强未启用，请到设置里打开「D 笔记重组增强」。");
+      new Notice("标题区块+大纲页面增强未启用，请到设置里打开「D 标题区块+大纲页面增强」。");
       return;
     }
     if (!editor || typeof editor.getSelection !== "function") return;
@@ -1718,9 +2384,128 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     ).open();
   }
 
+  runSelectionToNewFile(editor, view) {
+    if (!this.isNoteComposerEnabled()) {
+      new Notice("标题区块+大纲页面增强未启用，请到设置里打开「D 标题区块+大纲页面增强」。");
+      return;
+    }
+    if (!editor || typeof editor.getSelection !== "function") return;
+    const sourceFile = view instanceof MarkdownView ? view.file : null;
+    if (!sourceFile) {
+      new Notice("当前没有打开的笔记，无法确定新建位置。");
+      return;
+    }
+    const selection = editor.getSelection();
+    if (selection && selection.trim() !== "") {
+      void this.performSelectionToNewFile(editor, sourceFile, selection);
+      return;
+    }
+    const section = smFindSection(editor.getValue().split("\n"), editor.getCursor().line);
+    if (section) {
+      void this.performHeadingToNewFile(editor, sourceFile);
+      return;
+    }
+    new Notice("请先选中要新建文件的内容，或把光标放在标题上。");
+  }
+
+  async performSelectionToNewFile(editor, sourceFile, selection) {
+    try {
+      const baseName = this.deriveSelectionFileName(selection);
+      const filePath = this.pickAvailableFilePath(sourceFile.parent, baseName);
+      const lines = selection.replace(/\r\n?/g, "\n").split("\n");
+      const blanks = smBlankLines(this.settings.sectionMoverBlankLines);
+      const content = [...blanks, ...smNormalizeBlock(lines), ...blanks].join("\n");
+      const newFile = await this.app.vault.create(
+        filePath,
+        content ? `${content}\n` : ""
+      );
+      const link = this.app.fileManager.generateMarkdownLink(newFile, sourceFile.path);
+      editor.replaceSelection(link);
+      new Notice(`已新建「${newFile.basename}」并留下链接。`);
+    } catch (error) {
+      console.error("[valar-style-enhancement] 所选内容新建文件失败", error);
+      new Notice("新建文件失败，详见控制台。");
+    }
+  }
+
+  async performHeadingToNewFile(editor, sourceFile) {
+    try {
+      const original = editor.getValue();
+      const lines = original.split("\n");
+      const section = smFindSection(lines, editor.getCursor().line);
+      if (!section) {
+        new Notice("光标不在任何标题章节内。");
+        return;
+      }
+      const block = smNormalizeBlock(lines.slice(section.start, section.end));
+      const baseName = this.deriveSelectionFileName(block.join("\n"));
+      const filePath = this.pickAvailableFilePath(sourceFile.parent, baseName);
+      const blanks = smBlankLines(this.settings.sectionMoverBlankLines);
+      const content = [...blanks, ...block, ...blanks].join("\n");
+      const newFile = await this.app.vault.create(
+        filePath,
+        content ? `${content}\n` : ""
+      );
+      const link = this.app.fileManager.generateMarkdownLink(newFile, sourceFile.path);
+      const before = smTrimTrailingBlanks(lines.slice(0, section.start));
+      const after = smTrimLeadingBlanks(lines.slice(section.end));
+      const newLines = [...before, ...blanks, link, ...blanks, ...after];
+      const linkLine = before.length + blanks.length;
+      let text = newLines.join("\n");
+      if (original.endsWith("\n") && !text.endsWith("\n")) text += "\n";
+      editor.setValue(text);
+      editor.setSelection(
+        { line: linkLine, ch: 0 },
+        { line: linkLine, ch: link.length }
+      );
+      new Notice(`已新建「${newFile.basename}」并留下链接。`);
+    } catch (error) {
+      console.error("[valar-style-enhancement] 标题新建文件失败", error);
+      new Notice("新建文件失败，详见控制台。");
+    }
+  }
+
+  deriveSelectionFileName(selection) {
+    const lines = selection.replace(/\r\n?/g, "\n").split("\n");
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      const raw =
+        smHeadingLevel(line) !== null
+          ? smHeadingText(line).replace(/[\s#]+/g, "")
+          : line;
+      const name = this.cleanFileName(raw);
+      if (name) return name;
+    }
+    return "未命名";
+  }
+
+  cleanFileName(name) {
+    const cleaned = String(name || "")
+      .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "")
+      .trim()
+      .replace(/^\.+/, "")
+      .replace(/\.+$/, "")
+      .trim();
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(cleaned)) {
+      return `_${cleaned}`;
+    }
+    return cleaned;
+  }
+
+  pickAvailableFilePath(folder, baseName) {
+    const folderPath = folder && folder.path && folder.path !== "/" ? `${folder.path}/` : "";
+    let name = baseName;
+    let index = 2;
+    while (this.app.vault.getAbstractFileByPath(`${folderPath}${name}.md`)) {
+      name = `${baseName} ${index}`;
+      index += 1;
+    }
+    return `${folderPath}${name}.md`;
+  }
+
   runMoveHeadingTo(direction, editor, view) {
     if (!this.isNoteComposerEnabled()) {
-      new Notice("笔记重组增强未启用，请到设置里打开「D 笔记重组增强」。");
+      new Notice("标题区块+大纲页面增强未启用，请到设置里打开「D 标题区块+大纲页面增强」。");
       return;
     }
     if (!editor || typeof editor.getValue !== "function") return;
@@ -1733,8 +2518,514 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     new NotePickerModal(
       this.app,
       (target) => this.performMoveHeading(editor, sourceFile, target, direction),
-      sourceFile ? sourceFile.path : null
+      null
     ).open();
+  }
+
+  onOutlineContextMenu(event) {
+    if (!this.isNoteComposerEnabled()) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!target) return;
+    const outlineEl = target.closest(
+      '.workspace-leaf-content[data-type="outline"]'
+    );
+    if (!outlineEl) return;
+    const itemEl = target.closest(".tree-item");
+    if (!itemEl || !outlineEl.contains(itemEl)) return;
+    const inner = itemEl.firstElementChild
+      ? itemEl.firstElementChild.querySelector(".tree-item-inner")
+      : null;
+    const headingText = inner ? inner.textContent.trim() : "";
+    if (!headingText) return;
+
+    const found = this.matchOutlineHeading(outlineEl, itemEl, headingText);
+    if (!found) return;
+
+    event.preventDefault();
+    event.stopPropagation();
+    const menu = new Menu();
+    menu.addItem((item) =>
+      item
+        .setTitle("当前章节移动到顶部")
+        .setIcon("arrow-up-to-line")
+        .onClick(() => void this.runOutlineHeadingTo("top", found.file, found.heading))
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("当前章节移动到尾部")
+        .setIcon("arrow-down-to-line")
+        .onClick(() => void this.runOutlineHeadingTo("tail", found.file, found.heading))
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("标题新建文件")
+        .setIcon("file-plus")
+        .onClick(() => void this.runOutlineHeadingNewFile(found.file, found.heading))
+    );
+
+    const leaf = this.getOutlineLeafForEl(outlineEl);
+    const markers = this.getOutlineMarkers(leaf);
+    if (markers) {
+      const markerKey = this.outlineMarkerKey(
+        found.file.path,
+        found.heading.position && found.heading.position.start
+          ? found.heading.position.start.line
+          : -1,
+        found.heading.level,
+        smNormalizeHeadingText(headingText)
+      );
+      menu.addSeparator();
+      if (markers.has(markerKey)) {
+        menu.addItem((item) =>
+          item
+            .setTitle("去除标记 ❓")
+            .setIcon("lucide-circle-help")
+            .onClick(() => {
+              markers.delete(markerKey);
+              this.applyOutlineMarkers();
+            })
+        );
+      } else {
+        menu.addItem((item) =>
+          item
+            .setTitle("标记 ❓")
+            .setIcon("lucide-circle-help")
+            .onClick(() => {
+              markers.add(markerKey);
+              this.applyOutlineMarkers();
+            })
+        );
+      }
+    }
+    menu.showAtPosition({ x: event.clientX, y: event.clientY });
+  }
+
+  matchOutlineHeading(outlineEl, itemEl, headingText) {
+    const info = this.getOutlineInfoForEl(outlineEl);
+    if (!info) return null;
+    const heading = this.matchHeadingByOutlineItem(
+      outlineEl,
+      itemEl,
+      headingText,
+      info.headings
+    );
+    return heading ? { file: info.file, heading } : null;
+  }
+
+  getOutlineInfoForEl(outlineEl) {
+    for (const leaf of this.app.workspace.getLeavesOfType("outline")) {
+      const view = leaf.view;
+      if (!view || !view.containerEl) continue;
+      if (view.containerEl !== outlineEl && !view.containerEl.contains(outlineEl)) {
+        continue;
+      }
+      const state = leaf.getViewState() && leaf.getViewState().state;
+      const file =
+        typeof state?.file === "string"
+          ? this.app.vault.getAbstractFileByPath(state.file)
+          : null;
+      if (!(file instanceof TFile)) return null;
+      const cache = this.app.metadataCache.getFileCache(file);
+      return { file, headings: (cache && cache.headings) || [] };
+    }
+    return null;
+  }
+
+  getOutlineLeafForEl(outlineEl) {
+    for (const leaf of this.app.workspace.getLeavesOfType("outline")) {
+      const view = leaf.view;
+      if (view && view.containerEl && view.containerEl.contains(outlineEl)) {
+        return leaf;
+      }
+    }
+    return null;
+  }
+
+  getOutlineMarkers(leaf) {
+    if (!leaf || !leaf.view) return null;
+    if (!leaf.view.valarMarkers) leaf.view.valarMarkers = new Set();
+    return leaf.view.valarMarkers;
+  }
+
+  outlineMarkerKey(filePath, line, level, text) {
+    return `${filePath}::${line}:${level}:${text}`;
+  }
+
+  applyOutlineMarkers() {
+    if (!this.isNoteComposerEnabled()) return;
+    for (const leaf of this.app.workspace.getLeavesOfType("outline")) {
+      const view = leaf.view;
+      if (!view || !view.containerEl) continue;
+      const markers = this.getOutlineMarkers(leaf);
+      const info = this.getOutlineInfoForEl(view.containerEl);
+      if (!info) continue;
+
+      const filePrefix = `${info.file.path}::`;
+      const currentKeys = new Set(
+        info.headings.map((heading) =>
+          this.outlineMarkerKey(
+            info.file.path,
+            heading.position && heading.position.start
+              ? heading.position.start.line
+              : -1,
+            heading.level,
+            smNormalizeHeadingText(heading.heading)
+          )
+        )
+      );
+      for (const key of Array.from(markers)) {
+        if (key.startsWith(filePrefix) && !currentKeys.has(key)) {
+          markers.delete(key);
+        }
+      }
+
+      const items = Array.from(view.containerEl.querySelectorAll(".tree-item"));
+      for (const itemEl of items) {
+        const inner = itemEl.firstElementChild
+          ? itemEl.firstElementChild.querySelector(".tree-item-inner")
+          : null;
+        const text = inner ? inner.textContent.trim() : "";
+        if (!text) continue;
+        const heading = this.matchHeadingByOutlineItem(
+          view.containerEl,
+          itemEl,
+          text,
+          info.headings
+        );
+        const key = heading
+          ? this.outlineMarkerKey(
+              info.file.path,
+              heading.position && heading.position.start
+                ? heading.position.start.line
+                : -1,
+              heading.level,
+              smNormalizeHeadingText(heading.heading)
+            )
+          : null;
+        const marked = key ? markers.has(key) : false;
+        const existing = itemEl.querySelector(".valar-outline-marker");
+        if (marked && !existing) {
+          const span = document.createElement("span");
+          span.className = "valar-outline-marker";
+          span.textContent = "❓";
+          inner.insertAdjacentElement("beforebegin", span);
+        } else if (!marked && existing) {
+          existing.remove();
+        }
+      }
+    }
+  }
+
+  matchHeadingByOutlineItem(outlineEl, itemEl, headingText, headings) {
+    if (headings.length === 0) return null;
+
+    let domDepth = 0;
+    let node = itemEl.parentElement;
+    while (node && node !== outlineEl) {
+      if (node.classList && node.classList.contains("tree-item")) domDepth += 1;
+      node = node.parentElement;
+    }
+
+    const depths = [];
+    const stack = [];
+    for (const heading of headings) {
+      while (stack.length > 0 && stack[stack.length - 1].level >= heading.level) {
+        stack.pop();
+      }
+      depths.push(stack.length);
+      stack.push({ level: heading.level });
+    }
+
+    const want = smNormalizeHeadingText(headingText);
+    let fallback = null;
+    for (let i = 0; i < headings.length; i++) {
+      const heading = headings[i];
+      if (smNormalizeHeadingText(heading.heading) !== want) continue;
+      if (!fallback) fallback = heading;
+      if (depths[i] === domDepth) return heading;
+    }
+    return fallback;
+  }
+
+  stampOutlineHeadingLevels() {
+    if (!this.isNoteComposerEnabled()) return;
+    for (const leaf of this.app.workspace.getLeavesOfType("outline")) {
+      const view = leaf.view;
+      if (!view || !view.containerEl) continue;
+      const info = this.getOutlineInfoForEl(view.containerEl);
+      if (!info || info.headings.length === 0) continue;
+      const items = Array.from(view.containerEl.querySelectorAll(".tree-item"));
+      for (const itemEl of items) {
+        const inner = itemEl.firstElementChild
+          ? itemEl.firstElementChild.querySelector(".tree-item-inner")
+          : null;
+        const text = inner ? inner.textContent.trim() : "";
+        if (!text) continue;
+        const heading = this.matchHeadingByOutlineItem(
+          view.containerEl,
+          itemEl,
+          text,
+          info.headings
+        );
+        if (heading) {
+          itemEl.setAttribute("data-heading-level", String(heading.level));
+        } else {
+          itemEl.removeAttribute("data-heading-level");
+        }
+      }
+    }
+    this.applyOutlineMarkers();
+  }
+
+  scheduleOutlineStamp() {
+    if (this.outlineStampTimer) clearTimeout(this.outlineStampTimer);
+    this.outlineStampTimer = window.setTimeout(() => {
+      this.outlineStampTimer = null;
+      this.stampOutlineHeadingLevels();
+    }, 300);
+  }
+
+  observeOutlineViews() {
+    for (const leaf of this.app.workspace.getLeavesOfType("outline")) {
+      const el = leaf.view && leaf.view.containerEl;
+      if (!el || el.dataset.valarOutlineObserved) continue;
+      el.dataset.valarOutlineObserved = "true";
+      this.outlineStampObserver.observe(el, {
+        childList: true,
+        subtree: true,
+        characterData: true
+      });
+    }
+  }
+
+  updateOutlineEnhanceClass() {
+    document.body.classList.toggle(
+      OUTLINE_ENHANCE_CLASS,
+      this.isNoteComposerEnabled()
+    );
+  }
+
+  updateListEnhanceClass() {
+    document.body.classList.toggle(
+      LIST_ENHANCE_CLASS,
+      this.settings.listQuoteEnterEnabled
+    );
+  }
+
+  registerListQuoteExtensions() {
+    let ViewPlugin;
+    let Decoration;
+    let RangeSetBuilder;
+    try {
+      ViewPlugin = require("@codemirror/view").ViewPlugin;
+      Decoration = require("@codemirror/view").Decoration;
+      RangeSetBuilder = require("@codemirror/state").RangeSetBuilder;
+    } catch (error) {
+      console.warn(
+        "[valar-style-enhancement] 无法加载 CodeMirror 模块，列表内引用渲染不可用",
+        error
+      );
+      return;
+    }
+
+    const quoteWidget = new QuoteBorderWidget();
+    const listQuoteRe = /^([ \t]*)([-*+]|\d+[.)])([ \t]+)>\s/;
+
+    const buildDecorations = (view) => {
+      const builder = new RangeSetBuilder();
+      if (!this.settings.listQuoteEnterEnabled) return builder.finish();
+      const doc = view.state.doc;
+      for (const range of view.visibleRanges) {
+        const fromLine = doc.lineAt(range.from).number;
+        const toLine = doc.lineAt(range.to).number;
+        for (let lineNumber = fromLine; lineNumber <= toLine; lineNumber++) {
+          const line = doc.line(lineNumber);
+          const match = listQuoteRe.exec(line.text);
+          if (!match) continue;
+          const gtPos =
+            line.from + match[1].length + match[2].length + match[3].length;
+          builder.add(
+            gtPos,
+            gtPos,
+            Decoration.widget({ widget: quoteWidget, side: -1 })
+          );
+          builder.add(
+            gtPos,
+            gtPos + 1,
+            Decoration.mark({ class: "cm-formatting-quote" })
+          );
+          if (gtPos + 1 < line.to) {
+            builder.add(
+              gtPos + 1,
+              line.to,
+              Decoration.mark({ class: "cm-quote" })
+            );
+          }
+        }
+      }
+      return builder.finish();
+    };
+
+    const listViewPlugin = ViewPlugin.fromClass(
+      class {
+        constructor(view) {
+          this.decorations = buildDecorations(view);
+        }
+        update(update) {
+          this.decorations = buildDecorations(update.view);
+        }
+      },
+      { decorations: (value) => value.decorations }
+    );
+
+    this.registerEditorExtension(listViewPlugin);
+  }
+
+  screenDots(screens) {
+    const count = screens >= 6 ? 4 : screens >= 4 ? 3 : screens >= 2 ? 2 : 1;
+    return "▪".repeat(count);
+  }
+
+  refreshOutlineLenHint() {
+    if (!this.isNoteComposerEnabled() || !this.settings.outlineLenHintEnabled) {
+      this.clearOutlineLenHint();
+      return;
+    }
+    let view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    if (!view) {
+      for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+        if (leaf.view instanceof MarkdownView) {
+          view = leaf.view;
+          break;
+        }
+      }
+    }
+    if (!view || !view.editor) {
+      this.clearOutlineLenHint();
+      return;
+    }
+
+    let dots = "";
+    try {
+      const cursorLine = view.editor.getCursor().line;
+      const fileCache = view.file
+        ? this.app.metadataCache.getFileCache(view.file)
+        : null;
+      const headings = (fileCache && fileCache.headings) || [];
+      let current = null;
+      for (const heading of headings) {
+        if (heading.position.start.line <= cursorLine) current = heading;
+        else break;
+      }
+      if (!current) {
+        this.clearOutlineLenHint();
+        return;
+      }
+      let endLine = view.editor.lineCount();
+      for (const heading of headings) {
+        if (
+          heading.position.start.line > current.position.start.line &&
+          heading.level <= current.level
+        ) {
+          endLine = heading.position.start.line;
+          break;
+        }
+      }
+      const sectionLines = Math.max(
+        1,
+        endLine - current.position.start.line
+      );
+      const screens = Math.max(
+        1,
+        Math.round(sectionLines / OUTLINE_SCREEN_LINES)
+      );
+      dots = this.screenDots(screens);
+    } catch (error) {
+      console.warn("[valar-style-enhancement] 计算大纲块长失败", error);
+      this.clearOutlineLenHint();
+      return;
+    }
+
+    for (const leaf of this.app.workspace.getLeavesOfType("outline")) {
+      const el = leaf.view && leaf.view.containerEl;
+      if (!el) continue;
+      const active = el.querySelector(".tree-item-self.is-active");
+      const olds = el.querySelectorAll(".valar-outline-len");
+      for (const node of olds) {
+        if (!active || node.parentElement !== active) node.remove();
+      }
+      if (!active || !dots) continue;
+      let span = active.querySelector(".valar-outline-len");
+      if (!span) {
+        span = document.createElement("span");
+        span.className = "valar-outline-len";
+        active.appendChild(span);
+      }
+      if (span.textContent !== dots) span.textContent = dots;
+    }
+  }
+
+  clearOutlineLenHint() {
+    for (const leaf of this.app.workspace.getLeavesOfType("outline")) {
+      const el = leaf.view && leaf.view.containerEl;
+      if (!el) continue;
+      const olds = el.querySelectorAll(".valar-outline-len");
+      olds.forEach((node) => node.remove());
+    }
+  }
+
+  scheduleOutlineLenHint() {
+    if (this.outlineLenHintTimer) clearTimeout(this.outlineLenHintTimer);
+    this.outlineLenHintTimer = window.setTimeout(() => {
+      this.outlineLenHintTimer = null;
+      this.refreshOutlineLenHint();
+    }, 250);
+  }
+
+  async openEditorAtHeading(file, line) {
+    try {
+      let leaf = this.app.workspace
+        .getLeavesOfType("markdown")
+        .find(
+          (candidate) =>
+            candidate.view instanceof MarkdownView &&
+            candidate.view.file &&
+            candidate.view.file.path === file.path
+        );
+      if (!leaf) {
+        leaf = this.app.workspace.getLeaf("tab");
+        await leaf.openFile(file);
+      }
+      const view = leaf.view;
+      if (!(view instanceof MarkdownView) || !view.editor) {
+        new Notice("无法打开该标题所在笔记的编辑器。");
+        return { editor: null, view: null };
+      }
+      view.editor.setCursor({ line: Math.max(0, line), ch: 0 });
+      return { editor: view.editor, view };
+    } catch (error) {
+      console.error("[valar-style-enhancement] 打开标题所在笔记失败", error);
+      new Notice("打开笔记失败，请手动操作。");
+      return { editor: null, view: null };
+    }
+  }
+
+  async runOutlineHeadingTo(direction, file, heading) {
+    if (!this.isNoteComposerEnabled()) return;
+    const line =
+      heading.position && heading.position.start ? heading.position.start.line : 0;
+    const { editor, view } = await this.openEditorAtHeading(file, line);
+    if (!editor) return;
+    this.runMoveHeadingTo(direction, editor, view);
+  }
+
+  async runOutlineHeadingNewFile(file, heading) {
+    if (!this.isNoteComposerEnabled()) return;
+    const line =
+      heading.position && heading.position.start ? heading.position.start.line : 0;
+    const { editor, view } = await this.openEditorAtHeading(file, line);
+    if (!editor) return;
+    this.runSelectionToNewFile(editor, view);
   }
 
   async performMerge(source, target, direction) {
@@ -1777,18 +3068,16 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     const targetLines = targetText.split("\n");
     const blockLines = smNormalizeBlock(blockText.split("\n"));
     const blankCount = this.settings.sectionMoverBlankLines;
+    const blanks = smBlankLines(blankCount);
     let lines;
     if (direction === "top") {
       const fmEnd = smFrontmatterEndLine(targetLines);
       const frontmatter = targetLines.slice(0, fmEnd);
       const body = smTrimLeadingBlanks(targetLines.slice(fmEnd));
-      lines = [...frontmatter];
-      if (frontmatter.length > 0) lines.push(...smBlankLines(blankCount));
-      lines.push(...blockLines);
-      lines.push(...smBlankLines(blankCount));
-      lines.push(...body);
+      lines = [...frontmatter, ...blanks, ...blockLines, ...blanks, ...body];
     } else {
-      lines = smJoinBlocksWithBlanks(targetLines, blockLines, blankCount);
+      const body = smTrimTrailingBlanks(targetLines);
+      lines = [...body, ...blanks, ...blockLines, ...blanks];
     }
     let text = lines.join("\n");
     if (!text.endsWith("\n")) text += "\n";
@@ -1825,6 +3114,10 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
         return;
       }
       const block = smNormalizeBlock(lines.slice(section.start, section.end));
+      if (sourceFile && target.path === sourceFile.path) {
+        this.moveHeadingWithinSameNote(editor, original, section, block, direction);
+        return;
+      }
       const range = this.getSectionEditorRange(lines, section);
       const targetText = await this.app.vault.read(target);
       const merged = this.mergeNoteLines(targetText, block.join("\n"), direction);
@@ -1839,6 +3132,35 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
       console.error("[valar-style-enhancement] 移动章节失败", error);
       new Notice("移动章节失败，详见控制台。");
     }
+  }
+
+  moveHeadingWithinSameNote(editor, original, section, block, direction) {
+    const lines = original.split("\n");
+    const blanks = smBlankLines(this.settings.sectionMoverBlankLines);
+    const before = smTrimTrailingBlanks(lines.slice(0, section.start));
+    const after = smTrimLeadingBlanks(lines.slice(section.end));
+    const rest = [...before, ...after];
+    let newLines;
+    let blockStart;
+    if (direction === "top") {
+      const fmEnd = smFrontmatterEndLine(rest);
+      const frontmatter = rest.slice(0, fmEnd);
+      const body = smTrimLeadingBlanks(rest.slice(fmEnd));
+      newLines = [...frontmatter, ...blanks, ...block, ...blanks, ...body];
+      blockStart = frontmatter.length + blanks.length;
+    } else {
+      const body = smTrimTrailingBlanks(rest);
+      newLines = [...body, ...blanks, ...block, ...blanks];
+      blockStart = body.length + blanks.length;
+    }
+    let text = newLines.join("\n");
+    if (original.endsWith("\n") && !text.endsWith("\n")) text += "\n";
+    editor.setValue(text);
+    const cursorLine = Math.min(Math.max(blockStart, 0), newLines.length - 1);
+    editor.setCursor({ line: cursorLine, ch: 0 });
+    new Notice(
+      `已把「${section.title}」移动到本笔记${direction === "top" ? "顶部" : "尾部"}。`
+    );
   }
 
   buildReplacement(sourceFile, target) {
@@ -2076,6 +3398,30 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     ]);
   }
 
+  formatQuote(editor) {
+    if (!this.settings.quoteFormatEnabled) {
+      new Notice("引用格式整理未启用，请到设置里打开「K 引用格式整理」。");
+      return;
+    }
+    try {
+      const selection = editor.getSelection();
+      const text = selection || editor.getValue();
+      const allQuoted = smIsAllQuoted(text);
+      const result = allQuoted ? smMergeQuote(text) : smSmartQuote(text);
+      if (selection) {
+        editor.replaceSelection(result);
+      } else {
+        const endsWithNewline = text.endsWith("\n");
+        let out = result;
+        if (endsWithNewline && !out.endsWith("\n")) out += "\n";
+        editor.setValue(out);
+      }
+    } catch (error) {
+      console.error("[valar-style-enhancement] 引用格式整理失败", error);
+      new Notice("引用格式整理失败，请手动处理。");
+    }
+  }
+
   // ===== 派生状态 + 文件列表增强 =====
   computeFolderFileCounts() {
     const counts = new Map();
@@ -2201,66 +3547,79 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
   }
 
   applyNavTail() {
-    const childCountEnabled = this.settings.childCountEnabled;
-    const phenologyEnabled = this.settings.phenologyEnabled;
-    const childCounts = this.childCountMap || new Map();
-    const phenology = this.phenologyMap || new Map();
+    this.applyingNavTail = true;
+    try {
+      const childCountEnabled = this.settings.childCountEnabled;
+      const phenologyEnabled = this.settings.phenologyEnabled;
+      const childCounts = this.childCountMap || new Map();
+      const phenology = this.phenologyMap || new Map();
 
-    for (const explorer of this.getWrapExplorerEls()) {
-      for (const title of explorer.querySelectorAll(
-        ".nav-folder-title[data-path]"
-      )) {
-        const folderPath = title.getAttribute("data-path");
-        const isTopLevel = !folderPath.includes("/");
-        const phenologyShown = phenologyEnabled && isTopLevel;
-        let tail = title.querySelector(":scope > .valar-nav-tail");
+      for (const explorer of this.getWrapExplorerEls()) {
+        for (const title of explorer.querySelectorAll(
+          ".nav-folder-title[data-path]"
+        )) {
+          const folderPath = title.getAttribute("data-path");
+          const isTopLevel = !folderPath.includes("/");
+          const phenologyShown = phenologyEnabled && isTopLevel;
+          let tail = title.querySelector(":scope > .valar-nav-tail");
 
-        if (!childCountEnabled && !phenologyShown) {
-          if (tail) tail.remove();
-          continue;
-        }
-
-        if (!tail) {
-          tail = document.createElement("span");
-          tail.className = "valar-nav-tail";
-          title.appendChild(tail);
-        }
-
-        let countEl = tail.querySelector(":scope > .valar-child-count");
-        if (childCountEnabled) {
-          if (!countEl) {
-            countEl = document.createElement("span");
-            countEl.className = "valar-child-count";
-            tail.appendChild(countEl);
+          if (!childCountEnabled && !phenologyShown) {
+            if (tail) tail.remove();
+            continue;
           }
-          countEl.textContent = String(childCounts.get(folderPath) || 0);
-        } else if (countEl) {
-          countEl.remove();
-        }
 
-        let bar = tail.querySelector(":scope > .valar-phenology-bar");
-        if (phenologyShown) {
-          if (!bar) {
-            bar = document.createElement("span");
-            bar.className = "valar-phenology-bar";
-            tail.appendChild(bar);
+          if (!tail) {
+            tail = document.createElement("span");
+            tail.className = "valar-nav-tail";
+            title.appendChild(tail);
           }
-          const info = phenology.get(folderPath);
-          bar.setAttribute("data-level", String(info ? info.level : 0));
-          if (info && info.growth) bar.setAttribute("data-growth", "true");
-          else bar.removeAttribute("data-growth");
-        } else if (bar) {
-          bar.remove();
+
+          let countEl = tail.querySelector(":scope > .valar-child-count");
+          if (childCountEnabled) {
+            if (!countEl) {
+              countEl = document.createElement("span");
+              countEl.className = "valar-child-count";
+              tail.appendChild(countEl);
+            }
+            countEl.textContent = String(childCounts.get(folderPath) || 0);
+          } else if (countEl) {
+            countEl.remove();
+          }
+
+          let bar = tail.querySelector(":scope > .valar-phenology-bar");
+          if (phenologyShown) {
+            if (!bar) {
+              bar = document.createElement("span");
+              bar.className = "valar-phenology-bar";
+              tail.appendChild(bar);
+            }
+            const info = phenology.get(folderPath);
+            bar.setAttribute("data-level", String(info ? info.level : 0));
+            if (info && info.growth) bar.setAttribute("data-growth", "true");
+            else bar.removeAttribute("data-growth");
+          } else if (bar) {
+            bar.remove();
+          }
         }
       }
+    } finally {
+      this.applyingNavTail = false;
     }
   }
 
-  scheduleNavTailRefresh() {
-    if (this.navTailRefreshTimer) clearTimeout(this.navTailRefreshTimer);
-    this.navTailRefreshTimer = window.setTimeout(() => {
-      this.navTailRefreshTimer = null;
+  scheduleFolderMetricsRefresh(changedPath) {
+    this.folderMetricsNeedJd =
+      this.folderMetricsNeedJd ||
+      !changedPath ||
+      changedPath.split("/").length <= 2;
+    if (this.folderMetricsTimer) clearTimeout(this.folderMetricsTimer);
+    this.folderMetricsTimer = window.setTimeout(() => {
+      this.folderMetricsTimer = null;
+      const needJd = this.folderMetricsNeedJd;
+      this.folderMetricsNeedJd = false;
+      this.refreshDerivedStateStyle();
       this.refreshNavTailMetrics();
+      if (needJd) this.refreshJdCheck();
     }, 300);
   }
 
@@ -2273,7 +3632,6 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
   }
 
   clearNavTail() {
-    if (this.navTailRefreshTimer) clearTimeout(this.navTailRefreshTimer);
     if (this.navTailApplyTimer) clearTimeout(this.navTailApplyTimer);
     for (const explorer of this.getWrapExplorerEls()) {
       for (const tail of explorer.querySelectorAll(".valar-nav-tail")) {
@@ -2293,7 +3651,7 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
       el.id = id;
       document.head.appendChild(el);
     }
-    el.textContent = css;
+    if (el.textContent !== css) el.textContent = css;
   }
 
   buildFolderMetricsStyle(counts) {
@@ -2397,6 +3755,25 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
     containerEl.empty();
     containerEl.createEl("h2", { text: "Valar的样式增强" });
 
+    this.addSectionHeading("后台刷新器", ["全局兜底"]);
+
+    new Setting(containerEl)
+      .setName("全局刷新间隔")
+      .setDesc("一个供各功能共用的慢刷新器：到点重算文件夹物候热度，并全量复查 JD 编号，作为事件刷新的兜底（比如外部改动没被文件事件捕获时）。范围 5~30 分钟，默认 5 分钟。")
+      .addSlider((slider) =>
+        slider
+          .setLimits(5, 30, 1)
+          .setValue(plugin.settings.globalRefreshMinutes)
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            plugin.settings.globalRefreshMinutes = Math.min(
+              30,
+              Math.max(5, Math.round(value))
+            );
+            await plugin.saveSettings();
+          })
+      );
+
     this.addSectionHeading("〔A〕统计增强", ["状态栏文字"]);
 
     const statsEnabled = plugin.settings.statisticsEnabled;
@@ -2404,7 +3781,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("启用统计增强")
-      .setDesc("总开关：关闭后状态栏不再显示字数、字符数和标题数量，下面的选项会变淡并停用。")
+      .setDesc("总开关。开启后在右下角状态栏显示当前笔记的字数、字符数和 1~5 级标题数；点击字数部分可在「精确字数 / 千字」间切换，点击「入链」部分打开反向链接面板。关闭后不再显示这些统计，下面的选项会变淡停用。")
       .addToggle((toggle) =>
         toggle
           .setValue(statsEnabled)
@@ -2417,7 +3794,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const headingStatsSetting = new Setting(containerEl)
       .setName("标题数量统计")
-      .setDesc("开启后在状态栏显示当前页面的1至5级标题数量；关闭后不扫描标题。")
+      .setDesc("在状态栏额外显示当前笔记的 1~5 级标题数量（形如 2/3/1）。关闭后不扫描标题。")
       .addToggle((toggle) =>
         toggle
           .setValue(plugin.settings.headingStats)
@@ -2429,9 +3806,23 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     headingStatsSetting.settingEl.classList.toggle("valar-setting-faded", statsSubDisabled);
 
+    const backlinksSegmentSetting = new Setting(containerEl)
+      .setName("状态栏入链按钮")
+      .setDesc("在状态栏统计文字后显示「入链 n」（n 为指向当前笔记的反向链接数），点击打开反向链接面板；不影响字数显示。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(plugin.settings.statusBarBacklinksEnabled)
+          .setDisabled(statsSubDisabled)
+          .onChange(async (value) => {
+            plugin.settings.statusBarBacklinksEnabled = value;
+            await plugin.saveSettings();
+          })
+      );
+    backlinksSegmentSetting.settingEl.classList.toggle("valar-setting-faded", statsSubDisabled);
+
     const displayModeSetting = new Setting(containerEl)
       .setName("显示方式")
-      .setDesc("选择右下角显示精确数字，还是以千字为单位显示。点击状态栏也可以切换。")
+      .setDesc("选择状态栏数字格式：精确字数，或「千字」估算（如 1.2千）。也可直接点击状态栏切换。")
       .addDropdown((dropdown) =>
         dropdown
           .addOption("exact", "单独字数")
@@ -2449,7 +3840,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const refreshSetting = new Setting(containerEl)
       .setName("刷新时间（秒）")
-      .setDesc("编辑时只标记内容变化；到达此时间后才重新统计。范围为 1–3600 秒。")
+      .setDesc("统计刷新间隔（1~3600 秒）。编辑时只做标记、不立即重算，到间隔后才更新，大文件更流畅。改完点「应用」。")
       .addText((text) =>
         text
           .setPlaceholder(String(DEFAULT_SETTINGS.refreshSeconds))
@@ -2474,6 +3865,32 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     refreshSetting.settingEl.classList.toggle("valar-setting-faded", statsSubDisabled);
 
+    const underlineSetting = new Setting(containerEl)
+      .setName("超限红色下划线")
+      .setDesc("开启后，满足任一条件时给状态栏统计文字加红色下划线：词数超过 8 万、字符数超过 12 万，或标题总数超过 70。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(plugin.settings.statusUnderlineEnabled)
+          .setDisabled(statsSubDisabled)
+          .onChange(async (value) => {
+            plugin.settings.statusUnderlineEnabled = value;
+            await plugin.saveSettings();
+          })
+      );
+    underlineSetting.settingEl.classList.toggle("valar-setting-faded", statsSubDisabled);
+
+    new Setting(containerEl)
+      .setName("标题栏模式切换按钮")
+      .setDesc("在编辑区标题栏（大纲、笔记属性按钮同一行）显示模式切换按钮，点击在「阅读 / 实时预览」间切换，替代状态栏里的核心模式按钮。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(plugin.settings.modeSwitcherEnabled)
+          .onChange(async (value) => {
+            plugin.settings.modeSwitcherEnabled = value;
+            await plugin.saveSettings();
+          })
+      );
+
     this.addSectionHeading("〔B〕文件目录换行增强", ["名称换行"]);
 
     const wrapEnabled = plugin.settings.fileExplorerWrap;
@@ -2481,7 +3898,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("启用文件目录换行增强")
-      .setDesc("总开关：开启后长文件名和文件夹名会换行显示完整内容；关闭则恢复单行省略号。")
+      .setDesc("总开关。开启后，文件列表里的长文件名/文件夹名会换行显示完整内容，不再被省略号截断；关闭则恢复单行省略。")
       .addToggle((toggle) =>
         toggle
           .setValue(wrapEnabled)
@@ -2496,7 +3913,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const wrapMinSetting = new Setting(containerEl)
       .setName("换行最小字符数")
-      .setDesc("超过这个字符数才换行；小于等于该数值的保持单行。")
+      .setDesc("文件名超过这个字符数才允许换行，不超过则保持单行。数值越大越少换行。改完点「应用」。")
       .addText((text) =>
         text
           .setPlaceholder(String(DEFAULT_SETTINGS.wrapMinChars))
@@ -2524,7 +3941,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const wrapOnEditSetting = new Setting(containerEl)
       .setName("重命名时也换行")
-      .setDesc("开启后，编辑文件名时也能多行显示完整内容。")
+      .setDesc("开启后，重命名文件/文件夹时输入框也能多行显示，方便看清完整长名称。")
       .addToggle((toggle) =>
         toggle
           .setValue(plugin.settings.wrapOnEdit)
@@ -2540,7 +3957,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("启用文件夹工作区")
-      .setDesc("总开关：开启后，「刷新并保存布局」命令会以当前聚焦页面为准，删除主页面里不属于当前项目文件夹的文件标签（保留根目录自由文件），再把清理后的布局覆盖保存为同名工作区。命令可在「设置 → 快捷键」里绑定。")
+      .setDesc("总开关。开启后，用命令面板执行「刷新并保存布局」：以当前打开的笔记为准，删除主区里不属于当前项目文件夹的标签页（保留根目录自由文件），再把清理后的布局保存为同名工作区。建议在「设置 → 快捷键」里绑定。")
       .addToggle((toggle) =>
         toggle
           .setValue(plugin.settings.folderWorkspacesEnabled)
@@ -2550,14 +3967,14 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
           })
       );
 
-    this.addSectionHeading("〔D〕笔记重组增强", ["无渲染"]);
+    this.addSectionHeading("〔D〕标题区块+大纲页面增强", ["无渲染"]);
 
     const sectionMoverEnabled = plugin.settings.sectionMoverEnabled;
     const sectionSubDisabled = !sectionMoverEnabled;
 
     new Setting(containerEl)
-      .setName("启用笔记重组增强")
-      .setDesc("总开关：替代官方「笔记重组」。开启后提供「笔记合并到顶部/尾部」「所选内容移动到顶部/尾部」「当前章节移动到顶部/尾部」六个命令；文件右键可合并到顶部/尾部，标题右键可移动章节。关闭本开关后不再拦截官方入口（官方命令需重启 Obsidian 后恢复）。")
+      .setName("启用标题区块+大纲页面增强")
+      .setDesc("总开关。开启后接管官方「笔记重组」，提供七个命令：笔记合并到顶部/尾部、所选内容移动到顶部/尾部、所选内容新建文件、当前章节移动到顶部/尾部。用法：文件列表右键 .md 文件可合并；编辑区选中文字右键可移动或新建文件；大纲页面右键标题可移动当前章节，或直接新建文件（自动截取该标题及其下属内容，文件名取标题并去掉 # 和空格）。新建文件存到当前笔记同级目录并留下链接，原处按「空行距离」留空，新文件首尾也各插入对应数量的空行；「当前章节移动到顶部/尾部」允许选择本笔记自身。关闭后不再拦截官方入口（官方命令需重启 Obsidian 后恢复）。")
       .addToggle((toggle) =>
         toggle
           .setValue(sectionMoverEnabled)
@@ -2570,10 +3987,10 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const blankLinesSetting = new Setting(containerEl)
       .setName("空行距离")
-      .setDesc("把内容或章节移到目标笔记顶部/尾部时，在移动内容与目标原有内容之间保留的空行数。范围 0~10，默认 3。")
+      .setDesc("移动内容到目标笔记顶部/尾部时，移动内容与前后内容各保留几个空行；新建文件时首尾也各插入该数量的空行（例如 3 表示上下各空 3 行）。范围 0~6，默认 3。")
       .addSlider((slider) =>
         slider
-          .setLimits(0, 10, 1)
+          .setLimits(0, 6, 1)
           .setValue(plugin.settings.sectionMoverBlankLines)
           .setDynamicTooltip()
           .setDisabled(sectionSubDisabled)
@@ -2586,7 +4003,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const replacementSetting = new Setting(containerEl)
       .setName("替代原文的方式")
-      .setDesc("把所选内容或章节移走后，在原位置留下什么：链接到目标笔记、嵌入目标笔记，或不留任何内容。")
+      .setDesc("移动后，原位置留什么：链接到目标笔记 / 嵌入目标笔记 / 什么都不留。移动后该链接会被选中，按方向键取消选中，按回车可直接删掉它。")
       .addDropdown((dropdown) =>
         dropdown
           .addOption("link", "链接到目标笔记")
@@ -2603,7 +4020,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const confirmMergeSetting = new Setting(containerEl)
       .setName("合并前确认")
-      .setDesc("合并会删除源笔记，开启后合并前会弹出确认。")
+      .setDesc("合并会把源笔记删除并并进目标笔记。开启后每次合并前弹确认；关闭则直接执行（误合并可用「文件恢复」找回）。")
       .addToggle((toggle) =>
         toggle
           .setValue(plugin.settings.noteComposerConfirmMerge)
@@ -2617,7 +4034,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const hideOfficialSetting = new Setting(containerEl)
       .setName("隐藏官方「笔记重组」")
-      .setDesc("开启后自动隐藏官方「笔记重组」的命令与右键菜单（本插件与官方互斥、互不依赖）。隐藏仅在本插件启用时生效；如需恢复官方命令，关闭本开关后重启 Obsidian。")
+      .setDesc("开启后自动隐藏官方「笔记重组」的命令和右键菜单，避免与本插件重复。两者互斥、互不依赖；如需恢复官方入口，关闭本开关后重启 Obsidian。")
       .addToggle((toggle) =>
         toggle
           .setValue(plugin.settings.noteComposerHideOfficial)
@@ -2629,6 +4046,19 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     hideOfficialSetting.settingEl.classList.toggle("valar-setting-faded", sectionSubDisabled);
 
+    new Setting(containerEl)
+      .setName("大纲块长提示")
+      .setDesc("在大纲页面里，给当前聚焦标题块末尾加白色小点，表示该章节大约占几屏：1 屏内 ▪；2~3 屏 ▪▪；4~5 屏 ▪▪▪；6 屏以上 ▪▪▪▪。屏数 = 本标题下行数 ÷ 40（静态估算，不做动态测量）。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(plugin.settings.outlineLenHintEnabled)
+          .setDisabled(sectionSubDisabled)
+          .onChange(async (value) => {
+            plugin.settings.outlineLenHintEnabled = value;
+            await plugin.saveSettings();
+          })
+      );
+
     this.addSectionHeading("〔E〕派生状态+文件列表增强", ["整块颜色", "底部标签"]);
 
     const folderMetricsEnabled = plugin.settings.folderMetricsEnabled;
@@ -2636,7 +4066,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("启用派生状态")
-      .setDesc("总开关：给文件夹加轻微凹凸样式，并按单层文件数量上提示色（派生状态）。数量统计与字数统计共用慢刷新节奏。")
+      .setDesc("总开关。开启后给文件夹加轻微凹凸，并按该文件夹「单层文件数量」上提示色。数量统计随文件新建/改名/删除事件即时刷新。")
       .addToggle((toggle) =>
         toggle
           .setValue(folderMetricsEnabled)
@@ -2651,7 +4081,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
     let folderNTimer = null;
     const folderNSetting = new Setting(containerEl)
       .setName("橙色提示起始 N")
-      .setDesc("单层文件数达到 N+1 时开始出现橙黄色，输入后自动应用。")
+      .setDesc("文件夹里单层文件数超过 N 时，提示色变为橙黄色。输入后自动应用。")
       .addText((text) =>
         text
           .setPlaceholder(String(DEFAULT_SETTINGS.folderMetricsN))
@@ -2676,7 +4106,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
     let folderMTimer = null;
     const folderMSetting = new Setting(containerEl)
       .setName("红色提示阈值 M")
-      .setDesc("单层文件数达到 M+1 时变为淡红色；N+1 到 M 之间为橙黄色，输入后自动应用。M 会自动保持大于 N。")
+      .setDesc("单层文件数超过 M 时变为淡红色；N+1 到 M 之间保持橙黄色。M 会自动保持大于 N。输入后自动应用。")
       .addText((text) =>
         text
           .setPlaceholder(String(DEFAULT_SETTINGS.folderMetricsM))
@@ -2699,7 +4129,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("显示下一层对象数量")
-      .setDesc("文件列表增强：开启后在文件列表里，每个文件夹名右侧显示其直接子项数量（文件 + 文件夹，只算一层，不递归统计）。")
+      .setDesc("在每个文件夹名右侧显示它「下一层」的直接子项数量（文件 + 文件夹，只算一层，不递归）。关闭则不再显示数字。")
       .addToggle((toggle) =>
         toggle
           .setValue(plugin.settings.childCountEnabled)
@@ -2714,7 +4144,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("启用局部分享")
-      .setDesc("总开关：开启后，编辑区空白处右键可「复制本页大纲」，表格区域右键可「复制表格为图片」。")
+      .setDesc("总开关。开启后：编辑区空白处右键 →「复制本页大纲」；光标在表格里右键 →「复制表格为图片」。")
       .addToggle((toggle) =>
         toggle
           .setValue(plugin.settings.shareEnabled)
@@ -2731,7 +4161,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("启用 JD 编号检查")
-      .setDesc("总开关：对根目录及根目录下一层的文件做纯渲染性检查。文件名须以两位编号开头，并与所在文件夹的编号一致（根目录文件只需以两位编号开头）；格式为 `XX@@NN_名称`（NN 为 00～99）或 `XX_名称`。不合规时名称下出现橙色虚线下划线，不修改名称或内容。")
+      .setDesc("总开关。只检查根目录及根目录下一层的文件名：必须以两位编号开头，且与所在顶层文件夹的两位编号一致（根目录文件只需两位编号开头）。合法格式：`XX@@NN_名称`（NN 为 00~99，后可跟一位大写字母，如 `41A`）或 `XX_名称`。不合规时文件名下出现橙色虚线下划线；纯提示，不改名、不改内容。文件新建/改名/删除会即时复查，全局刷新器每 5~30 分钟再做一次全量兜底。")
       .addToggle((toggle) =>
         toggle
           .setValue(jdEnabled)
@@ -2744,7 +4174,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const jdRegionOnlySetting = new Setting(containerEl)
       .setName("仅检查数字区")
-      .setDesc("开启后，根目录下一层只检查名称以两位数字开头的顶层文件夹（区域层）下的文件；关闭则检查所有顶层文件夹下的文件（隐藏目录始终排除）。根目录下的文件始终检查。")
+      .setDesc("开启后，根目录下一层只检查「以两位数字开头」的顶层文件夹里的文件；关闭则检查所有顶层文件夹里的文件。隐藏目录始终跳过；根目录下的文件始终检查。")
       .addToggle((toggle) =>
         toggle
           .setValue(plugin.settings.jdCheckOnlyNumberedRegions)
@@ -2763,7 +4193,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("启用文件夹物候")
-      .setDesc("总开关：仅对根目录下的文件夹生效。在文件夹尾部显示一个固定竖条，整条颜色表示近期编辑热度；Growth 为真时在竖条正中央叠加分割线。只统计该文件夹的单层直接文件，不修改文件内容或元数据。")
+      .setDesc("总开关。只对根目录下的文件夹生效：文件夹尾部显示一条竖条，整条颜色表示「近期编辑热度」（越绿越热）；Growth 为真时竖条中央叠加一条深色分割线。只统计单层直接文件，不改文件。热度由全局刷新器每 5~30 分钟重算一次（默认 5 分钟），竖条本身随文件列表事件即时更新。")
       .addToggle((toggle) =>
         toggle
           .setValue(phenologyEnabled)
@@ -2778,7 +4208,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const growthNSetting = new Setting(containerEl)
       .setName("Growth 窗口 N（天）")
-      .setDesc("正整数，默认 30。只统计文件夹的单层直接文件：只要有任一文件创建时间距当前不足 N 天，Growth 即为真。Growth 基于文件创建时间（ctime）：同一磁盘内移动文件是重命名，不改变创建时间，因此移动不算 growth。")
+      .setDesc("正整数，默认 30。文件夹里只要有任一直接文件的创建时间（ctime）距今不足 N 天，Growth 即为真（竖条出现分割线）。注意：同盘移动文件不改变创建时间，所以移动不算 growth。改完点「应用」。")
       .addText((text) =>
         text
           .setPlaceholder(String(DEFAULT_SETTINGS.phenologyGrowthN))
@@ -2809,7 +4239,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const heatNSetting = new Setting(containerEl)
       .setName("Heat 窗口 N（天）")
-      .setDesc("正整数，默认 30。只统计文件夹的单层直接文件，按最后修改距今天数 d 计分：d<N/2 记 3，N/2≤d<N 记 1，d≥N 记 0；N/2 向下取整。")
+      .setDesc("正整数，默认 30。按每个直接文件「最后修改距今 d 天」计分：d<N/2 记 3，N/2≤d<N 记 1，d≥N 记 0（N/2 向下取整）；再除以文件数归一化，映射成 5 档绿色。改完点「应用」。")
       .addText((text) =>
         text
           .setPlaceholder(String(DEFAULT_SETTINGS.phenologyHeatN))
@@ -2836,14 +4266,14 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     heatNSetting.settingEl.classList.toggle("valar-setting-faded", phenologySubDisabled);
 
-    this.addSectionHeading("〔I〕标签页统一", ["标签页"]);
+    this.addSectionHeading("〔I〕标签页统一", ["标签页", "自动排序"]);
 
     const tabUnificationEnabled = plugin.settings.tabUnificationEnabled;
     const tabSubDisabled = !tabUnificationEnabled;
 
     new Setting(containerEl)
       .setName("启用标签页统一")
-      .setDesc("总开关：接管文件列表里对普通文件的左键/中键点击，并按下方 A/B 状态决定打开习惯；同时把标签页统一为固定宽度、多行布局。")
+      .setDesc("总开关。开启后接管文件列表、搜索页、反链/出链等面板的文件条目，以及笔记内 [[链接]] 和 markdown 内部链接的左键/中键点击（按下方 A/B 状态决定习惯），并把标签页统一为固定宽度、可多行排列，支持按 JD 编号自动排序（见下方开关）。")
       .addToggle((toggle) =>
         toggle
           .setValue(tabUnificationEnabled)
@@ -2854,9 +4284,24 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
           })
       );
 
+    const autoSortDisabled = tabSubDisabled || !plugin.settings.jdCheckEnabled;
+    const autoSortSetting = new Setting(containerEl)
+      .setName("JD 标签页自动排序")
+      .setDesc("依赖「G JD编号检查」。开启后，标签页名通过 JD 检查的（XX@@NN_名称 / XX_名称，编号与所在顶层文件夹一致）按名称自动排到前部，未通过的按原顺序排在后部；通过检查的标签页文字呈略暖的白色，与普通白色略有区别。新打开的标签页会自动参与排序，插件启动时还会对已有标签页做一次补排序扫描。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(plugin.settings.tabAutoSortEnabled)
+          .setDisabled(autoSortDisabled)
+          .onChange(async (value) => {
+            plugin.settings.tabAutoSortEnabled = value;
+            await plugin.saveSettings();
+          })
+      );
+    autoSortSetting.settingEl.classList.toggle("valar-setting-faded", autoSortDisabled);
+
     const modeSetting = new Setting(containerEl)
       .setName("打开习惯（A/B）")
-      .setDesc("A：左键进入已有/复用当前标签页，中键新建标签页；B：左键新建标签页，中键进入已有/复用当前标签页。点击右侧按钮切换。")
+      .setDesc("A：左键 = 进入已有/复用当前标签页，中键 = 新建标签页；B 反过来：左键 = 新建，中键 = 复用。点击右侧按钮在 A/B 间切换。Obsidian 默认是方案 A。")
       .addButton((button) =>
         button
           .setButtonText(`当前 ${plugin.settings.tabUnificationMode} · 点击切换`)
@@ -2872,7 +4317,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const maxRowsSetting = new Setting(containerEl)
       .setName("最大行数")
-      .setDesc("标签页栏最多排几行：1 / 2 / 3，默认 1。容量按“单行容量 × 行数”自动计算。")
+      .setDesc("标签页栏最多排几行（1~3，默认 1）。容量自动按「单行能放几个 × 行数」计算，不单独设数量上限。")
       .addDropdown((dropdown) =>
         dropdown
           .addOption("1", "1 行")
@@ -2889,7 +4334,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const tabWidthSetting = new Setting(containerEl)
       .setName("标签宽度（双字符宽）")
-      .setDesc("每个标签页的固定宽度 = 该数值 × 双字符宽度（两个全角字符的宽度）。范围 4~20，默认 6。容量 = 可用宽度 ÷ 标签宽度，向下取整后再乘最大行数。")
+      .setDesc("每个标签的固定宽度 = 该数值 ×「两个全角字符」的宽度。范围 4~20，默认 6；会随你的字体大小自动缩放。容量 = 可用宽度 ÷ 标签宽度（向下取整）再乘最大行数。")
       .addSlider((slider) =>
         slider
           .setLimits(4, 20, 1)
@@ -2907,7 +4352,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("启用按钮样式调整")
-      .setDesc("总开关：把右上角窗口按钮改为“细条 + 方形斜切”，强化浮雕效果；最小化与放大/还原悬浮时用淡白色提示，关闭仍为红色；去掉三颗按钮的悬浮气泡；最小化图标换成带横线的向下箭头。仅 Windows 生效。")
+      .setDesc("总开关。把右上角窗口按钮改成「细条（最小化）+ 方形斜切（左上放大 / 右下关闭）」形态，并强化浮雕；去掉按钮的悬浮气泡；最小化换成带横线的向下箭头。仅 Windows 生效。")
       .addToggle((toggle) =>
         toggle
           .setValue(plugin.settings.buttonStyleEnabled)
@@ -2915,6 +4360,34 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
             plugin.settings.buttonStyleEnabled = value;
             await plugin.saveSettings();
             this.display();
+          })
+      );
+
+    this.addSectionHeading("〔K〕引用格式整理", ["引用符号"]);
+
+    new Setting(containerEl)
+      .setName("启用引用格式整理")
+      .setDesc("命令「引用整理」会自动判断：未全部引用时，整理成单行并补上 >；已全部引用时，合并成一行 >，但保留结尾的空引用行。空行忽略，未选中时处理整篇文档。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(plugin.settings.quoteFormatEnabled)
+          .onChange(async (value) => {
+            plugin.settings.quoteFormatEnabled = value;
+            await plugin.saveSettings();
+          })
+      );
+
+    this.addSectionHeading("〔L〕列表与引用增强", ["黏连引用"]);
+
+    new Setting(containerEl)
+      .setName("列表与引用交替编辑增强")
+      .setDesc("总开关。把「- > 内容」「1. > 内容」这类黏连写法识别为带单行引用样式的列表项：编辑视图里补出引用左边框，> 淡化为格式符、内容按引用色渲染（文档本身不改写）。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(plugin.settings.listQuoteEnterEnabled)
+          .onChange(async (value) => {
+            plugin.settings.listQuoteEnterEnabled = value;
+            await plugin.saveSettings();
           })
       );
   }

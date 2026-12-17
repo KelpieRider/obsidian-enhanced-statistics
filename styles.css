@@ -2,8 +2,139 @@
   order: 1000;
 }
 
+.status-bar-item.valar-style-enhancement.valar-status-warn {
+  text-decoration: underline;
+  text-decoration-color: #ff3b30;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 3px;
+}
+
+.status-bar-item.valar-style-enhancement .valar-links-segment {
+  cursor: pointer;
+  margin-left: 8px;
+  color: var(--text-muted);
+}
+
+.status-bar-item.valar-style-enhancement .valar-links-segment:hover {
+  color: var(--text-normal);
+  text-decoration: underline;
+}
+
+/* A：隐藏官方自带的反向链接状态栏项，链接入口统一走「入链 n」按钮 */
+.status-bar-item.plugin-backlink {
+  display: none;
+}
+
 .valar-setting-faded {
   opacity: 0.45;
+  pointer-events: none;
+}
+
+/* I：参与 JD 排序的标签页文字用略暖的白色，与普通标签页白色区分 */
+body.theme-dark .workspace-tab-header.valar-tab-sorted .workspace-tab-header-inner-title {
+  color: #f2e6c8;
+}
+
+body.theme-light .workspace-tab-header.valar-tab-sorted .workspace-tab-header-inner-title {
+  color: #7a5c00;
+}
+
+/* D：大纲页面增强（当前章节高亮、子树边线、标题层级颜色） */
+body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] {
+  --nav-indentation-guide-width: 2px;
+  --nav-indentation-guide-color: color-mix(
+    in srgb,
+    var(--interactive-accent) 45%,
+    transparent
+  );
+}
+
+body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .tree-item-self.is-active {
+  background-color: rgba(255, 255, 255, 0.14);
+  box-shadow: inset 3px 0 0 rgba(255, 255, 255, 0.6);
+  font-weight: var(--nav-item-weight-active);
+}
+
+body.theme-light.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .tree-item-self.is-active {
+  background-color: rgba(255, 255, 255, 0.8);
+  box-shadow: inset 3px 0 0 rgba(0, 0, 0, 0.25);
+}
+
+body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .tree-item[data-heading-level="1"] > .tree-item-self .tree-item-inner {
+  color: var(--h1-color);
+}
+
+body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .tree-item[data-heading-level="2"] > .tree-item-self .tree-item-inner {
+  color: var(--h2-color);
+}
+
+body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .tree-item[data-heading-level="3"] > .tree-item-self .tree-item-inner {
+  color: var(--h3-color);
+}
+
+body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .tree-item[data-heading-level="4"] > .tree-item-self .tree-item-inner {
+  color: var(--h4-color);
+}
+
+body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .tree-item[data-heading-level="5"] > .tree-item-self .tree-item-inner {
+  color: var(--h5-color);
+}
+
+body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .tree-item[data-heading-level="6"] > .tree-item-self .tree-item-inner {
+  color: var(--h6-color);
+}
+
+body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .tree-item-self {
+  position: relative;
+}
+
+body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .valar-outline-len {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  margin: 0;
+  font-size: 0.7em;
+  letter-spacing: 1px;
+  color: #ffffff;
+  opacity: 0.7;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+body.theme-light.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .valar-outline-len {
+  color: #666666;
+}
+
+body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .valar-outline-marker {
+  margin-right: 4px;
+  flex: none;
+}
+
+/* L：列表与引用增强（仅黏连引用 - > 的渲染） */
+body.valar-list-enhance .markdown-rendered li > blockquote {
+  margin-inline-start: 0;
+  margin-block: var(--p-spacing);
+}
+
+body.valar-list-enhance .cm-s-obsidian .HyperMD-quote .cm-indent:before {
+  display: none;
+}
+
+/* 列表内黏连引用：引用标记处的自包含竖线 */
+body.valar-list-enhance .cm-s-obsidian .valar-inline-quote-border {
+  display: inline-block;
+  position: relative;
+  width: 0;
+}
+
+body.valar-list-enhance .cm-s-obsidian .valar-inline-quote-border::before {
+  content: "";
+  position: absolute;
+  top: -0.2em;
+  bottom: -0.2em;
+  left: 0;
+  border-inline-start: var(--blockquote-border-thickness) solid var(--blockquote-border-color);
   pointer-events: none;
 }
 
@@ -97,10 +228,13 @@ body.theme-light {
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
+  margin: 28px 0 14px;
 }
 
 .valar-section-heading h3 {
   margin: 0;
+  font-size: 1.4em;
+  line-height: 1.25;
 }
 
 .valar-section-tag {
