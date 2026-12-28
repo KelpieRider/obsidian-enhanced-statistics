@@ -1,4 +1,157 @@
-const { MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, normalizePath, FuzzySuggestModal, Menu, setIcon } = require("obsidian");
+/**
+ * Valar的样式增强（valar-style-enhancement）
+ * 一个 Obsidian 插件，把十几个界面/编辑增强集中在一起。
+ * 文件分工：main.js（逻辑 + 设置页）、styles.css（静态样式 + 部分功能样式）、data.json（设置持久化）。
+ *
+ * ─────────────────────────────────────────────
+ * 功能目录 A~K（最后整理 2026-12-28）
+ * 规则：每次改动任何一个子功能（增删、改行为、改设置项）后，必须同步更新本目录，
+ *       并把上面日期改成改动当天，方便下次阅读检查时对照。
+ * ─────────────────────────────────────────────
+ *
+ * 【公共机制】（不属于任何子功能）
+ * - onload：预热全库文件状态；注册各功能的事件；卸载时清理定时器、MutationObserver 与动态样式。
+ * - upsertStyle(id, css)：统一注入/更新动态 <style> 的入口，每个动态样式有固定 id（如 *_STYLE_ID）。
+ * - saveSettings()：规范化设置并统一触发各功能刷新。改动设置后必须在这里补上对应功能的刷新调用。
+ * - isDirty 标记：编辑时置脏，refresh() 只在脏时重算字数，大文件不卡顿。
+ * - 两个定时器：字数快刷（refreshSeconds，秒级）＋全局慢刷（globalRefreshMinutes，物候热度 + JD 编号兜底）。
+ *
+ * 〔A〕统计增强（状态栏文字）
+ *   功能：右下角状态栏显示当前笔记「x词 · x字符 · 标题 a/b/c」，点字数可在精确/千字间切换；
+ *         「入链 n」点击打开反向链接面板（同时隐藏官方入链项）；超限时统计文字加红色下划线；
+ *         标题栏加「阅读/实时预览」切换按钮。
+ *   实现：countText / countHeadings / formatCount（纯函数）；refresh → updateStatusUnderline / updateLinksSegment；
+ *         ensureModeSwitcherButton / toggleViewMode。
+ *   样式：styles.css 中 .status-bar-item.valar-style-enhancement、.valar-status-warn、.plugin-backlink 隐藏。
+ *   设置键：statisticsEnabled、displayMode、headingStats、refreshSeconds、
+ *           statusBarBacklinksEnabled、statusUnderlineEnabled、modeSwitcherEnabled。
+ *
+ * 〔B〕文件目录换行增强
+ *   功能：文件列表里超过 N 字符的长文件名/文件夹名换行显示完整，不再省略；重命名输入框也能多行显示。
+ *   实现：applyWrapStyle（注入 WRAP_STYLE_ID）+ refreshWrap（逐项打 .valar-nav-wrap 类）
+ *         + updateWrapBodyClass（重命名换行的 body 类）+ MutationObserver 监听列表变化。
+ *   设置键：fileExplorerWrap、wrapMinChars、wrapOnEdit。
+ *
+ * 〔C〕正文样式增强
+ *   功能：（占位）暂无子项。原「获取章节地址」已改名为「复制文件地址=文本」并迁往 F（见 F 条目），
+ *         后续要收纳与正文渲染相关的功能时再放进来。
+ *   实现：无。
+ *   设置键：无。
+ *
+ * 〔D〕标题区块+大纲页面增强（总开关 = sectionMoverEnabled，替代官方「笔记重组」）
+ *   功能：七个命令，入口覆盖命令面板、编辑区右键、文件列表右键、大纲页面右键：
+ *         笔记合并到顶部/尾部（改写全库链接并删除源笔记）、
+ *         所选内容移动到顶部/尾部/新建文件、当前章节移动到顶部/尾部；
+ *         只有「新建文件」在原处留下链接，两种移动命令原处直接留空；
+ *         「移动到顶部」的落点统一取目标文档「第一个级别不高于挪入块首标题的标题」之前，
+ *         无符合条件的标题则仍在最顶；外部挪入与本笔记内移动都生效，
+ *         既避免把开头的引用块/正文卷进挪动标题的章节，也不会吞掉更低级的标题；
+ *         大纲页右键还有：给标题加/去 ❓ 临时标记、删除本标题（走编辑器事务，Ctrl+Z 可撤销）；
+ *         复制标题=文本：整页大纲（整页标题提取为有深度的无序列表）、
+ *         复制正文=文本：所在标题+下级（该标题章节的原文，含子标题与正文）、
+ *         复制正文=图片：所在标题+下级（继承当前主题配色与字体，宽度默认 380 可调，
+ *         超宽表格挤窄并折行、不裁边；高度受限，生成结果最大 10MB）；
+ *         「复制文件地址=文本」同在大纲右键的复制组，但归 F（见 F 条目）；
+ *         大纲页视觉：标题按 1~6 级着色、当前聚焦标题高亮 + 左侧白条、子树缩进线 accent 色；
+ *         「大纲块长提示」在聚焦标题尾部加 ▪ 圆点估算屏数。
+ *   实现：sm* 文本工具（smFindSection / smComputeCodeMask 等）+ NotePickerModal；
+ *         performMerge / performMoveSelection / performMoveHeading /
+ *         performSelectionToNewFile / performHeadingToNewFile / moveHeadingWithinSameNote；
+ *         mergeNoteLines / moveHeadingWithinSameNote：顶部落点 = frontmatter 之后、
+ *         第一个级别 ≤ 挪入块首标题级别的标题之前（smFirstHeadingLevel 取块级别，代码块假标题不计数）；
+ *         smSeparatorBlanks：插入块前后按「空行距离」留空，若相邻行是引用/列表/未闭合代码块，
+ *         该侧强制至少 1 个空行（防住空行距离为 0 时内容被吸进引用块）；
+ *         smFrontmatterEndLine：识别 frontmatter 时允许前面有前导空行；
+ *         rewriteLinksTo / rewriteLinkText（合并时改写指向源笔记的链接）；
+ *         refreshOutlineViews：移动/合并完成后 150ms 补一次大纲刷新（reload + 着色/圆点），
+ *         之后交给 Obsidian 自然刷新，不做高频重复刷新；
+ *         onOutlineContextMenu + stampOutlineHeadingLevels（data-heading-level）+
+ *         refreshOutlineLenHint / applyOutlineLenHint（.valar-outline-len）；
+ *         runOutlineHeadingDelete / runDeleteHeading（大纲右键删除整节，setSelection+replaceSelection 实现可撤销）；
+ *         copyPageOutlineForFile / copyHeadingContent / copyHeadingImage（大纲右键三种复制）；
+ *         readImageTheme / renderMarkdownBlockImage：读取当前主题变量，按渲染结果绘制图片
+ *         （标题分级、引用块、列表符号、行内粗体/斜体/代码/链接、代码块背景；
+ *         宽度按设置、表格按比例挤窄 + 单元格折行；超高返回 null）；
+ *         updateOutlineEnhanceClass 给 body 加 .valar-outline-enhance。
+ *   样式：styles.css 中「D：大纲页面增强」区块；大纲一级标题用标题紫的增强色（暗色提亮 / 亮色加深）。
+ *   设置键：sectionMoverEnabled、sectionMoverBlankLines、noteComposerConfirmMerge、
+ *           noteComposerHideOfficial、outlineLenHintEnabled、outlineScreenLines。
+ *
+ * 〔E〕派生状态+文件列表增强
+ *   功能：顶层文件夹行加轻微凹凸；单层文件数超过 N 行右侧变橙、超过 M 变红（提示色带）；
+ *         每个顶层文件夹名右侧显示它的直接文件数量。
+ *   实现：computeFolderFileCounts 只统计根目录第一层文件夹的直接文件（不含文件夹、不递归）+
+ *         buildFolderMetricsStyle（动态 CSS，FOLDER_METRICS_STYLE_ID）；
+ *         refreshNavTailMetrics + applyNavTail（.valar-child-count 尾部数字，仅顶层显示）。
+ *   样式：styles.css 中 --valar-folder-emboss、.valar-nav-tail、.valar-child-count。
+ *   设置键：folderMetricsEnabled、folderMetricsN、folderMetricsM、childCountEnabled。
+ *
+ * 〔F〕局部分享（依赖 D：D 关闭时本功能整体停用，设置面板里 F 的开关会变淡）
+ *   功能：光标在表格内右键「复制表格为图片」；
+ *         大纲右键复制组里「复制文件地址=文本」（自 C 迁入）：把该标题所在文件的地址
+ *         （顶层文件夹名.笔记名，根目录文件只有笔记名）复制到剪贴板，方便在别处引用定位；
+ *         大纲页面的其它复制命令归 D 的大纲右键菜单。
+ *   实现：copyTableAsImage → renderTableCanvas（canvas 画表）→ copyCanvasToClipboard；
+ *         copyFileAddress：拼文件地址（顶层文件夹名.笔记名）并写剪贴板；
+ *         copyHeadingImage：正文转图片，继承当前主题、宽度可调、10MB 上限。
+ *   设置键：shareEnabled、copyImageWidth（正文图片宽度，默认 380 手机宽度）。
+ *
+ * 〔G〕JD编号检查
+ *   功能：检查根目录及根目录下一层文件名的 JD 编号（XX@@NN_名称 / XX_名称，且与顶层文件夹两位编号一致），
+ *         不合规的文件名下出现橙色虚线下划线；纯提示，不改名不改内容。
+ *   实现：jdCheckFileName / jdFolderPrefix（规则）；getJdCheckItems（检查范围）→ buildJdCheckStyle（动态 CSS，JD_CHECK_STYLE_ID）。
+ *   设置键：jdCheckEnabled、jdCheckOnlyNumberedRegions。
+ *
+ * 〔H〕文件夹物候
+ *   功能：根目录下每个文件夹尾部显示一条竖条：颜色 = 近期编辑热度（5 档绿）；
+ *         Growth（窗口内有新创建文件）时竖条中央叠加深色分割线。
+ *   实现：computePhenology（按 ctime/mtime 计分）→ applyNavTail（.valar-phenology-bar，data-level / data-growth）。
+ *   样式：styles.css 中 .valar-phenology-bar 系列。
+ *   设置键：phenologyEnabled、phenologyGrowthN、phenologyHeatN。
+ *
+ * 〔I〕标签页统一
+ *   功能：接管文件列表/搜索/反链面板条目与 [[链接]] 的左键/中键点击（A/B 打开习惯）；
+ *         标签页固定宽度、可多行排列；JD 编号通过的文件自动排前部且文字呈暖白；
+ *         容量满时禁用新建标签按钮。
+ *   实现：handleTabUnificationClick → openFileNew / openFileReuse（容量 = 最大行数 × 每行可放个数）；
+ *         buildTabUnificationStyle（动态 CSS，TAB_UNIFICATION_STYLE_ID）+ markRowLastTabs（行末标签伸展填满）；
+ *         applyTabAutoSort / reorderTabGroup（JD 排序，需 G 同步开启）；updateTabBarState。
+ *   样式：styles.css 中 .valar-tab-sorted 文字色。
+ *   设置键：tabUnificationEnabled、tabAutoSortEnabled、tabUnificationMode、
+ *           tabUnificationMaxRows、tabUnificationTabUnits。
+ *
+ * 〔J〕按钮样式调整（仅 Windows）
+ *   目的：压缩右上角程序开关按钮（最小化/最大化/关闭）占用的空间，
+ *   让标题栏里「大纲、笔记属性」那一栏容器能显示得更全面。
+ *   功能：把右上角最小化/最大化/关闭按钮改成「细条 + 方形斜切」形态，去掉悬浮气泡。
+ *   实现：buildButtonStyleCss（动态 CSS，BUTTON_STYLE_STYLE_ID）+ refreshButtonStyle；
+ *         capture/restoreTitlebarButtonOriginals + 两个 MutationObserver（抑制 tooltip、监控标题栏重建）。
+ *   设置键：buttonStyleEnabled。
+ *
+ * 〔K〕引用格式整理
+ *   功能：命令与正文右键菜单「引用整理」：未全部引用时整理成单行 > 并补引用；
+ *         已全部引用时合并成一行 >，保留结尾空引用行。
+ *         折叠块渲染样式（自 F 迁入）：从外部复制来的文本用 clip 代码块包裹（```clip），
+ *         阅读/实时预览里强制折叠成约四行高的块：块内首个非空行为标题、
+ *         其后最多 3 个非空行做内容预览；实时预览可拖动块改变位置；源码模式可见全文。
+ *         纯静态渲染，仅在文档变化时重建，无高频刷新。
+ *   实现：formatQuote → smIsAllQuoted / smSmartQuote / smMergeQuote（纯函数）。
+ *         入口注册：addCommand（format-quote）＋ editor-menu 事件（quoteFormatEnabled 时显示右键项）。
+ *         未选中时整篇替换会重置光标，formatQuote 里已做「保存并恢复原光标位置」处理。
+ *         折叠块：updateClipEnhanceClass 按 quoteFormatEnabled 给 body 挂 .valar-clip-enhance；
+ *         实时预览 ClipBlockWidget + ViewPlugin（buildClipDecorations 替换 ```clip 块，handleClipDrop 拖放移动）；
+ *         阅读视图 registerMarkdownPostProcessor 渲染时替换成同样的静态显示（styles.css 的折叠块区块）。
+ *   设置键：quoteFormatEnabled。
+ *
+ * 【维护约定】
+ * - 新增设置键三件套：DEFAULT_SETTINGS 加默认值 → normaliseSettings 加规范化 → 设置页 addSetting 加控件；
+ *   同时在 saveSettings 里确认是否要补触发刷新，并回到本目录登记该子功能/设置键。
+ * - 已知遗留：data.json 里存有 jdCheckDepth，代码中没有使用，后续勿再引用。
+ * - 版本号在 manifest.json 的 version 字段维护。
+ */
+const { MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, FuzzySuggestModal, Menu, setIcon, editorLivePreviewField } = require("obsidian");
+const { Decoration, ViewPlugin, WidgetType } = require("@codemirror/view");
+const { RangeSetBuilder } = require("@codemirror/state");
 
 const DEFAULT_SETTINGS = {
   statisticsEnabled: true,
@@ -10,11 +163,10 @@ const DEFAULT_SETTINGS = {
   wrapMinChars: 20,
   wrapOnEdit: true,
   statusBarBacklinksEnabled: true,
-  folderWorkspacesEnabled: true,
   sectionMoverEnabled: true,
   sectionMoverBlankLines: 3,
   outlineLenHintEnabled: true,
-  noteComposerReplacement: "link",
+  outlineScreenLines: 30,
   noteComposerConfirmMerge: true,
   noteComposerHideOfficial: true,
   folderMetricsEnabled: true,
@@ -36,7 +188,7 @@ const DEFAULT_SETTINGS = {
   statusUnderlineEnabled: false,
   modeSwitcherEnabled: true,
   quoteFormatEnabled: true,
-  listQuoteEnterEnabled: true,
+  copyImageWidth: 380,
 };
 
 const WRAP_STYLE_ID = "valar-nav-wrap-style";
@@ -47,8 +199,7 @@ const JD_CHECK_STYLE_ID = "valar-jd-check-style";
 const TAB_UNIFICATION_STYLE_ID = "valar-tab-unification-style";
 const BUTTON_STYLE_STYLE_ID = "valar-button-style";
 const OUTLINE_ENHANCE_CLASS = "valar-outline-enhance";
-const LIST_ENHANCE_CLASS = "valar-list-enhance";
-const OUTLINE_SCREEN_LINES = 40;
+const CLIP_ENHANCE_CLASS = "valar-clip-enhance";
 const VIEW_MODE_ICONS = {
   read: "lucide-book-open",
   source: "lucide-code-2",
@@ -71,21 +222,6 @@ const NOTE_COMPOSER_MENU_TITLES = [
   "Extract current selection...",
   "Extract this heading...",
 ];
-
-const EMPTY_LEAF_TYPE = "empty";
-
-// 以文件为主体的视图类型；其余（搜索、图谱、大纲、反链等）都是面板/工具视图。
-const FILE_VIEW_TYPES = new Set([
-  "markdown",
-  "canvas",
-  "image",
-  "pdf",
-  "audio",
-  "video",
-  "excalidraw",
-  "kanban",
-  "bases",
-]);
 
 const NON_WHITESPACE = /\S/u;
 const LETTER_OR_NUMBER = /[\p{L}\p{N}\p{M}]/u;
@@ -178,14 +314,6 @@ function countHeadings(text) {
       if (level <= counts.length) counts[level - 1] += 1;
       continue;
     }
-
-    if (index + 1 < lines.length && line.trim()) {
-      const setextHeading = /^ {0,3}(=+|-+)[ \t]*$/.exec(lines[index + 1]);
-      if (setextHeading) {
-        counts[setextHeading[1][0] === "=" ? 0 : 1] += 1;
-        index += 1;
-      }
-    }
   }
 
   let deepestLevel = 3;
@@ -202,73 +330,6 @@ function formatHeadingCount(counts) {
   return counts.join("/");
 }
 
-/**
- * 定位光标所在行对应的标题，并返回从一级标题到该标题的层级链。
- * 若光标不在标题行（ATX 标题行或其下划线）上，返回 null。
- */
-function getHeadingChainAt(text, targetLine) {
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  const chain = [];
-  let fenceMarker;
-  let fenceLength = 0;
-  let targetLevel = 0;
-
-  const limit = Math.min(Math.max(targetLine, 0), lines.length - 1);
-
-  for (let index = 0; index <= limit; index += 1) {
-    const line = lines[index];
-    const fence = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-
-    if (fenceMarker) {
-      if (fence && fence[1][0] === fenceMarker && fence[1].length >= fenceLength) {
-        fenceMarker = undefined;
-        fenceLength = 0;
-      }
-      continue;
-    }
-
-    if (fence) {
-      fenceMarker = fence[1][0];
-      fenceLength = fence[1].length;
-      continue;
-    }
-
-    const atx = /^ {0,3}(#{1,6})(?:[ \t]+(.*?)|[ \t]*)$/.exec(line);
-    if (atx) {
-      const level = atx[1].length;
-      const title = (atx[2] || "").replace(/\s+#+\s*$/, "").trim();
-      while (chain.length > 0 && chain[chain.length - 1].level >= level) {
-        chain.pop();
-      }
-      chain.push({ level, title });
-      if (index === targetLine) targetLevel = level;
-      continue;
-    }
-
-    if (index + 1 < lines.length && line.trim()) {
-      const setext = /^ {0,3}(=+|-+)[ \t]*$/.exec(lines[index + 1]);
-      if (setext) {
-        const level = setext[1][0] === "=" ? 1 : 2;
-        const title = line.trim();
-        while (chain.length > 0 && chain[chain.length - 1].level >= level) {
-          chain.pop();
-        }
-        chain.push({ level, title });
-        if (index === targetLine || index + 1 === targetLine) targetLevel = level;
-        continue;
-      }
-    }
-  }
-
-  if (!targetLevel) return null;
-
-  const titles = chain
-    .filter((item) => item.level <= targetLevel && item.title)
-    .map((item) => item.title);
-
-  return titles;
-}
-
 // ===== 文本与章节工具（供标题区块+大纲页面增强使用） =====
 function smHeadingLevel(line) {
   const match = line.match(/^ {0,3}(#{1,6})\s/);
@@ -280,6 +341,15 @@ function smHeadingText(line) {
     .replace(/^ {0,3}#{1,6}\s+/, "")
     .replace(/\s+#+\s*$/, "")
     .trim();
+}
+
+/** 取块内第一个标题的级别；块内没有标题时返回 7，表示不跳过目标里的任何标题。 */
+function smFirstHeadingLevel(lines) {
+  for (const line of lines) {
+    const level = smHeadingLevel(line);
+    if (level !== null) return level;
+  }
+  return 7;
 }
 
 /** 把标题原文近似转成大纲里显示的纯文本，用于匹配大纲右键项。 */
@@ -317,24 +387,34 @@ function smComputeCodeMask(lines) {
   return mask;
 }
 
-/** 提取本页大纲：按文档顺序返回标题层级与文字，忽略代码块里的假标题。 */
-function smExtractOutline(text) {
-  const lines = text.replace(/\r\n?/g, "\n").split("\n");
-  const mask = smComputeCodeMask(lines);
-  const outline = [];
-  for (let i = 0; i < lines.length; i++) {
-    if (mask[i]) continue;
-    const level = smHeadingLevel(lines[i]);
-    if (level !== null) {
-      outline.push({ level, title: smHeadingText(lines[i]) });
-    }
-  }
-  return outline;
-}
-
 /** 一行是否像 Markdown 表格行（包含竖线）。 */
 function smIsTableLine(line) {
   return typeof line === "string" && line.includes("|");
+}
+
+/** 把一行按表格单元格拆分（去掉首尾竖线后按 | 切分并去空白）。 */
+function smSplitTableCells(raw) {
+  let line = raw.trim();
+  if (line.startsWith("|")) line = line.slice(1);
+  if (line.endsWith("|")) line = line.slice(0, -1);
+  return line.split("|").map((cell) => cell.trim());
+}
+
+/** 一行是否是表格分隔行（如 | --- | :--: |）。 */
+function smIsTableSeparatorLine(line) {
+  if (typeof line !== "string" || !line.includes("|")) return false;
+  const cells = smSplitTableCells(line);
+  return (
+    cells.length > 0 &&
+    cells.every((cell) => /^\s*:?-{1,}:?\s*$/.test(cell))
+  );
+}
+
+/** 一行是否是表格数据/表头行：含竖线，且必须以竖线开头或结尾（避免误吞正文里的竖线）。 */
+function smIsTableRowLine(line) {
+  if (typeof line !== "string" || !line.includes("|")) return false;
+  const t = line.trim();
+  return t.startsWith("|") || t.endsWith("|");
 }
 
 /** 找到光标所在的连续表格块行范围（上下都要求包含竖线）。 */
@@ -350,16 +430,39 @@ function smFindTableBlock(lines, cursorLine) {
 function smParseMarkdownTable(lines) {
   const rows = [];
   for (const raw of lines) {
-    let line = raw.trim();
-    if (line.startsWith("|")) line = line.slice(1);
-    if (line.endsWith("|")) line = line.slice(0, -1);
-    const cells = line.split("|").map((cell) => cell.trim());
+    const cells = smSplitTableCells(raw);
     if (cells.length === 0) continue;
     if (cells.every((cell) => /^:?-{1,}:?$/.test(cell))) continue;
     rows.push(cells);
   }
   if (rows.length === 0) return null;
   return { header: rows[0], body: rows.slice(1) };
+}
+
+/**
+ * 统计章节的渲染行数：表格按渲染出的行数计（表头 + 数据行，不含分隔行），
+ * 其余内容按源码行计；代码围栏内的行始终按源码行计。
+ */
+function smCountSectionLines(lines, start, end, mask) {
+  let count = 0;
+  let i = start;
+  while (i < end) {
+    if (mask && mask[i]) {
+      count += 1;
+      i += 1;
+      continue;
+    }
+    if (smIsTableLine(lines[i])) {
+      const blockStart = i;
+      while (i < end && !(mask && mask[i]) && smIsTableLine(lines[i])) i += 1;
+      const parsed = smParseMarkdownTable(lines.slice(blockStart, i));
+      count += parsed ? 1 + parsed.body.length : i - blockStart;
+    } else {
+      count += 1;
+      i += 1;
+    }
+  }
+  return Math.max(1, count);
 }
 
 /** 判断文本是否全部处于引用状态：每个非空行都以 > 开头。 */
@@ -464,11 +567,37 @@ function smBlankLines(count) {
   return out;
 }
 
+/** 一行是否属于「会向下吸收紧邻非空行」的块：引用行或列表项（含任务列表）。 */
+function smAbsorbsNextLine(line) {
+  const text = (line || "").trim();
+  if (!text) return false;
+  return (
+    /^>/.test(text) ||
+    /^([-*+]|\d{1,9}[.)])(\s|$)/.test(text)
+  );
+}
+
+/**
+ * 计算插入块前后的分隔空行：至少按设置的空行距离；
+ * 若前一行是引用/列表/未闭合代码块（会吞掉块的下一行），或块尾行是引用/列表（会吞掉后面的内容），
+ * 则该侧强制至少 1 个空行。
+ */
+function smSeparatorBlanks(blankCount, prevLine, prevInCode, blockLastLine) {
+  const riskyPrev = prevInCode || smAbsorbsNextLine(prevLine);
+  const riskyBlock = smAbsorbsNextLine(blockLastLine);
+  return {
+    before: smBlankLines(Math.max(blankCount, riskyPrev ? 1 : 0)),
+    after: smBlankLines(Math.max(blankCount, riskyBlock ? 1 : 0))
+  };
+}
+
 function smFrontmatterEndLine(lines) {
-  if (lines.length > 0 && lines[0].trim() === "---") {
-    for (let i = 1; i < lines.length; i++) {
-      if (lines[i].trim() === "---") return i + 1;
-    }
+  // 允许 frontmatter 前有前导空行：先跳到第一个非空行再判断 ---。
+  let start = 0;
+  while (start < lines.length && lines[start].trim() === "") start += 1;
+  if (start >= lines.length || lines[start].trim() !== "---") return 0;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (lines[i].trim() === "---") return i + 1;
   }
   return 0;
 }
@@ -520,27 +649,161 @@ class NotePickerModal extends FuzzySuggestModal {
   }
 }
 
-/** 引用边框小组件：在引用标记处渲染一条自包含的竖线。 */
-class QuoteBorderWidget {
-  constructor() {
-    this.span = null;
-  }
+// ===== 引用格式整理：clip 折叠块（代码块包裹，实时预览里替换为只读标题块） =====
 
-  eq(other) {
-    return other instanceof QuoteBorderWidget;
+/** 构建折叠块的 DOM：标题 + 最多 3 行内容预览。decorate 用于附加拖拽等行为。 */
+function buildClipBlockDom(title, previewLines, decorate) {
+  const el = document.createElement("span");
+  el.className = "valar-clip-widget";
+
+  const head = document.createElement("span");
+  head.className = "valar-clip-head";
+
+  const grip = document.createElement("span");
+  grip.className = "valar-clip-grip";
+  grip.textContent = "⠿";
+
+  const titleEl = document.createElement("span");
+  titleEl.className = "valar-clip-title";
+  titleEl.textContent = title || "clip";
+
+  head.append(grip, titleEl);
+  el.append(head);
+
+  const preview = document.createElement("span");
+  preview.className = "valar-clip-preview";
+  for (const line of previewLines || []) {
+    const lineEl = document.createElement("span");
+    lineEl.className = "valar-clip-preview-line";
+    lineEl.textContent = line;
+    preview.append(lineEl);
+  }
+  el.append(preview);
+
+  if (typeof decorate === "function") decorate(el);
+  return el;
+}
+
+/**
+ * clip 代码块的只读替换件：块内第一个非空行是标题，其后最多 3 个非空行做内容预览，
+ * 不可编辑，可拖动改变位置。底层文档仍是 ```clip 纯文本，切到源码模式可见全文。
+ */
+class ClipBlockWidget extends WidgetType {
+  constructor(plugin, title, previewLines, from, to) {
+    super();
+    this.plugin = plugin;
+    this.title = title;
+    this.previewLines = previewLines;
+    this.from = from;
+    this.to = to;
   }
 
   toDOM() {
-    if (!this.span) {
-      this.span = document.createElement("span");
-      this.span.className = "valar-inline-quote-border";
-    }
-    return this.span;
+    return buildClipBlockDom(this.title, this.previewLines, (el) => {
+      el.draggable = true;
+      el.setAttribute("title", "拖动可移动整个折叠块");
+      el.addEventListener("dragstart", (event) => {
+        if (!event.dataTransfer) return;
+        event.dataTransfer.setData("text/plain", this.title || "clip");
+        event.dataTransfer.effectAllowed = "move";
+        this.plugin.dragClip = { from: this.from, to: this.to };
+      });
+    });
   }
 
-  ignoreEvent() {
-    return false;
+  eq(other) {
+    return (
+      other instanceof ClipBlockWidget &&
+      other.title === this.title &&
+      String(other.previewLines) === String(this.previewLines) &&
+      other.from === this.from &&
+      other.to === this.to
+    );
   }
+}
+
+/** 扫描文档里所有 ```clip 代码块，生成替换装饰。块内第一行是标题。 */
+function buildClipDecorations(plugin, view) {
+  if (!plugin.settings.quoteFormatEnabled) return RangeSet.empty;
+  // 只在实时预览里替换成标题块；源码模式保留全文可见。
+  if (!view.state.field(editorLivePreviewField, false)) return RangeSet.empty;
+  const builder = new RangeSetBuilder();
+  const doc = view.state.doc;
+  const totalLines = doc.lines;
+
+  let i = 1;
+  while (i <= totalLines) {
+    const openLine = doc.line(i);
+    if (!/^\s*```\s*clip\b.*$/.test(openLine.text)) {
+      i += 1;
+      continue;
+    }
+
+    let closeLine = null;
+    let j = i + 1;
+    while (j <= totalLines) {
+      if (/^\s*```\s*$/.test(doc.line(j).text)) {
+        closeLine = doc.line(j);
+        break;
+      }
+      j += 1;
+    }
+    if (!closeLine) break;
+
+    const bodyLines = [];
+    for (let k = i + 1; k <= j - 1; k += 1) {
+      bodyLines.push(doc.line(k).text);
+    }
+    const nonEmpty = bodyLines
+      .map((line) => line.trimEnd())
+      .filter((line) => line.trim() !== "");
+    const title = nonEmpty[0] || "clip";
+    const previewLines = nonEmpty.slice(1, 4);
+
+    builder.add(
+      openLine.from,
+      closeLine.to,
+      Decoration.replace({
+        widget: new ClipBlockWidget(
+          plugin,
+          title,
+          previewLines,
+          openLine.from,
+          closeLine.to
+        )
+      })
+    );
+    i = j + 1;
+  }
+  return builder.finish();
+}
+
+/** 在拖放目标处移动整个 clip 块（单事务，可撤销）。 */
+function handleClipDrop(plugin, event, view) {
+  const info = plugin.dragClip;
+  plugin.dragClip = null;
+  if (!info) return false;
+
+  const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+  if (pos == null) return false;
+  if (pos >= info.from && pos <= info.to) return true;
+
+  event.preventDefault();
+  const doc = view.state.doc;
+  const blockText = doc.sliceString(info.from, info.to);
+  let delTo = info.to;
+  if (delTo < doc.length && doc.sliceString(delTo, delTo + 1) === "\n") delTo += 1;
+
+  const targetPos = doc.lineAt(Math.min(pos, doc.length)).from;
+  view.dispatch({
+    changes: [
+      { from: info.from, to: delTo, insert: "" },
+      { from: targetPos, insert: `${blockText}\n` }
+    ],
+    selection: { anchor: targetPos },
+    userEvent: "input.clip-move"
+  });
+  return true;
 }
 
 module.exports = class ValarStyleEnhancementPlugin extends Plugin {
@@ -601,12 +864,6 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     });
 
     this.addCommand({
-      id: "organize-tabs",
-      name: "刷新并保存布局",
-      callback: () => void this.runFolderWorkspaces(),
-    });
-
-    this.addCommand({
       id: "merge-note-to-top",
       name: "笔记合并到顶部",
       callback: () => void this.runMergeTo("top"),
@@ -654,20 +911,17 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       editorCallback: (editor) => this.formatQuote(editor),
     });
 
+    // 引用格式整理：正文右键快捷入口（与命令面板的「引用整理」一致）。
     this.registerEvent(
       this.app.workspace.on("editor-menu", (menu, editor, view) => {
+        if (!this.settings.quoteFormatEnabled) return;
         if (!(view instanceof MarkdownView)) return;
-        const address = this.getChapterAddress(editor, view);
-        if (!address) return;
-
-        menu.addItem((item) => {
+        menu.addItem((item) =>
           item
-            .setTitle("获取章节地址")
-            .setIcon("map-pin")
-            .onClick(async () => {
-              await this.copyChapterAddress(address);
-            });
-        });
+            .setTitle("引用整理")
+            .setIcon("quote")
+            .onClick(() => this.formatQuote(editor))
+        );
       })
     );
 
@@ -712,9 +966,11 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       this.onOutlineContextMenu(event)
     );
 
-    this.outlineStampObserver = new MutationObserver(() =>
-      this.scheduleOutlineStamp()
-    );
+    this.outlineStampObserver = new MutationObserver(() => {
+      if (this.applyingOutlineLenHint) return;
+      this.scheduleOutlineStamp();
+      this.applyOutlineLenHint();
+    });
     this.register(() => {
       this.outlineStampObserver.disconnect();
       if (this.outlineStampTimer) clearTimeout(this.outlineStampTimer);
@@ -730,27 +986,22 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       this.app.metadataCache.on("changed", () => this.scheduleOutlineStamp())
     );
     this.updateOutlineEnhanceClass();
+    this.updateClipEnhanceClass();
+    this.register(() => document.body.classList.remove(CLIP_ENHANCE_CLASS));
+    this.register(() => {
+      if (this.outlineRefreshTimer) clearTimeout(this.outlineRefreshTimer);
+    });
     this.observeOutlineViews();
     this.scheduleOutlineStamp();
 
     this.registerEvent(
-      this.app.workspace.on("editor-selection-change", () =>
-        this.scheduleOutlineLenHint()
-      )
-    );
-    this.registerEvent(
-      this.app.workspace.on("editor-change", () =>
-        this.scheduleOutlineLenHint()
-      )
-    );
-    this.registerEvent(
       this.app.workspace.on("active-leaf-change", () =>
-        this.scheduleOutlineLenHint()
+        this.applyOutlineLenHint()
       )
     );
     this.registerEvent(
       this.app.workspace.on("layout-change", () =>
-        this.scheduleOutlineLenHint()
+        this.applyOutlineLenHint()
       )
     );
     this.register(() => {
@@ -759,27 +1010,11 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     });
     this.scheduleOutlineLenHint();
 
-    this.register(() => {
-      document.body.classList.remove(LIST_ENHANCE_CLASS);
-    });
-    this.updateListEnhanceClass();
-    this.registerListQuoteExtensions();
-
     this.registerEvent(
       this.app.workspace.on("editor-menu", (menu, editor) => {
-        if (!this.settings.shareEnabled) return;
+        if (!this.settings.shareEnabled || !this.isNoteComposerEnabled()) return;
         if (!editor || typeof editor.getLine !== "function") return;
         const lineText = editor.getLine(editor.getCursor().line);
-
-        if (lineText.trim() === "") {
-          menu.addItem((item) =>
-            item
-              .setTitle("复制本页大纲")
-              .setIcon("list")
-              .onClick(() => this.copyPageOutline(editor))
-          );
-          return;
-        }
 
         if (smIsTableLine(lineText)) {
           menu.addItem((item) =>
@@ -791,6 +1026,58 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
         }
       })
     );
+
+    // ===== 引用格式整理：clip 折叠块（实时预览替换 + 拖动移动） =====
+    this.clipStyleVersion = 0;
+    this.dragClip = null;
+    const clipPluginInstance = this;
+    this.registerEditorExtension(
+      ViewPlugin.fromClass(
+        class {
+          constructor(view) {
+            this.version = clipPluginInstance.clipStyleVersion;
+            this.decorations = buildClipDecorations(clipPluginInstance, view);
+          }
+
+          update(update) {
+            if (
+              update.docChanged ||
+              this.version !== clipPluginInstance.clipStyleVersion
+            ) {
+              this.version = clipPluginInstance.clipStyleVersion;
+              this.decorations = buildClipDecorations(clipPluginInstance, update.view);
+            }
+          }
+        },
+        {
+          decorations: (value) => value.decorations,
+          eventHandlers: {
+            drop(event, view) {
+              return handleClipDrop(clipPluginInstance, event, view);
+            }
+          }
+        }
+      )
+    );
+
+    // 阅读视图：把 ```clip 代码块替换成标题 + 3 行预览的静态块（渲染时处理一次，无高频刷新）。
+    this.registerMarkdownPostProcessor((element) => {
+      if (!clipPluginInstance.settings.quoteFormatEnabled) return;
+      const pres = element.matches("pre")
+        ? [element]
+        : Array.from(element.querySelectorAll("pre"));
+      for (const pre of pres) {
+        const code = pre.querySelector("code.language-clip");
+        if (!code) continue;
+        const nonEmpty = (code.textContent || "")
+          .split("\n")
+          .map((line) => line.trimEnd())
+          .filter((line) => line.trim() !== "");
+        const title = nonEmpty[0] || "clip";
+        const previewLines = nonEmpty.slice(1, 4);
+        pre.replaceWith(buildClipBlockDom(title, previewLines, null));
+      }
+    });
 
     this.registerEvent(
       this.app.workspace.on("file-menu", (menu, file, source) => {
@@ -967,6 +1254,8 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     });
 
     // ===== 按钮样式调整 =====
+    // 目的：压缩右上角程序开关按钮（最小化/最大化/关闭）占用的空间，
+    // 让标题栏里「大纲、笔记属性」那一栏容器能显示得更全面。
     this.register(() => {
       if (this.buttonStyleRefreshTimer) clearTimeout(this.buttonStyleRefreshTimer);
       document.getElementById(BUTTON_STYLE_STYLE_ID)?.remove();
@@ -1648,30 +1937,6 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     ].join("\n");
   }
 
-  getChapterAddress(editor, view) {
-    if (!view || !view.file || !editor) return null;
-
-    const titles = getHeadingChainAt(editor.getValue(), editor.getCursor().line);
-    if (!titles || titles.length === 0) return null;
-
-    const folderName = view.file.parent && view.file.parent.name;
-    const parts = folderName
-      ? [folderName, view.file.basename, ...titles]
-      : [view.file.basename, ...titles];
-
-    return parts.join(".");
-  }
-
-  async copyChapterAddress(address) {
-    try {
-      await navigator.clipboard.writeText(address);
-      new Notice(`已复制章节地址：${address}`);
-    } catch (error) {
-      console.error("[valar-style-enhancement] copy chapter address failed", error);
-      new Notice("复制章节地址失败，请手动复制");
-    }
-  }
-
   normaliseSettings() {
     this.settings.statisticsEnabled = this.settings.statisticsEnabled !== false;
     this.settings.displayMode = this.settings.displayMode === "exact" ? "exact" : "thousands";
@@ -1689,15 +1954,14 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.settings.wrapOnEdit = this.settings.wrapOnEdit !== false;
     this.settings.statusBarBacklinksEnabled =
       this.settings.statusBarBacklinksEnabled !== false;
-    this.settings.folderWorkspacesEnabled = this.settings.folderWorkspacesEnabled !== false;
     this.settings.sectionMoverEnabled = this.settings.sectionMoverEnabled !== false;
     this.settings.sectionMoverBlankLines = smClampBlankLines(this.settings.sectionMoverBlankLines);
     this.settings.outlineLenHintEnabled =
       this.settings.outlineLenHintEnabled !== false;
-    this.settings.noteComposerReplacement =
-      ["link", "embed", "none"].includes(this.settings.noteComposerReplacement)
-        ? this.settings.noteComposerReplacement
-        : "link";
+    const outlineScreenLines = Number(this.settings.outlineScreenLines);
+    this.settings.outlineScreenLines = Number.isFinite(outlineScreenLines)
+      ? Math.min(200, Math.max(10, Math.round(outlineScreenLines)))
+      : DEFAULT_SETTINGS.outlineScreenLines;
     this.settings.noteComposerConfirmMerge =
       this.settings.noteComposerConfirmMerge !== false;
     this.settings.noteComposerHideOfficial =
@@ -1751,8 +2015,10 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       this.settings.modeSwitcherEnabled !== false;
     this.settings.quoteFormatEnabled =
       this.settings.quoteFormatEnabled !== false;
-    this.settings.listQuoteEnterEnabled =
-      this.settings.listQuoteEnterEnabled !== false;
+    const copyImageWidth = Number(this.settings.copyImageWidth);
+    this.settings.copyImageWidth = Number.isFinite(copyImageWidth)
+      ? Math.min(1200, Math.max(200, Math.round(copyImageWidth)))
+      : DEFAULT_SETTINGS.copyImageWidth;
     const minChars = Number(this.settings.wrapMinChars);
     this.settings.wrapMinChars = Number.isFinite(minChars)
       ? Math.max(0, Math.round(minChars))
@@ -1763,6 +2029,7 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.stopRefreshTimer();
     this.refreshTimer = window.setInterval(() => {
       this.refresh();
+      this.scheduleOutlineLenHint();
     }, this.settings.refreshSeconds * 1000);
   }
 
@@ -1817,10 +2084,11 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.refreshTabUnification();
     this.refreshButtonStyle();
     this.updateOutlineEnhanceClass();
+    this.updateClipEnhanceClass();
+    this.clipStyleVersion = (this.clipStyleVersion || 0) + 1;
     this.scheduleOutlineStamp();
     this.refreshModeSwitcherButtons();
     this.scheduleOutlineLenHint();
-    this.updateListEnhanceClass();
     for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
       const cm = leaf.view && leaf.view.editor && leaf.view.editor.cm;
       if (cm && typeof cm.dispatch === "function") cm.dispatch({});
@@ -1898,6 +2166,7 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       this.statsSegmentEl.setText(display);
       this.updateLinksSegment(this.app.workspace.getActiveFile());
       this.updateStatusUnderline(wordCount, characterCount, headingCounts);
+      this.refreshOutlineLenHint(text);
       this.isDirty = false;
     } catch (error) {
       console.error("[valar-style-enhancement] refresh failed", error);
@@ -2056,258 +2325,6 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
       WRAP_EDIT_CLASS,
       this.settings.fileExplorerWrap && this.settings.wrapOnEdit
     );
-  }
-
-  // ===== 文件夹工作区（从 Folder Workspaces 合并而来） =====
-  async runFolderWorkspaces() {
-    if (!this.settings.folderWorkspacesEnabled) {
-      new Notice("文件夹工作区未启用，请到设置里打开「C 文件夹工作区」。");
-      return;
-    }
-    try {
-      await this.organizeAndSave();
-    } catch (error) {
-      console.error("[valar-style-enhancement] 整理布局失败", error);
-      new Notice("整理布局失败，详见控制台。");
-    }
-  }
-
-  async organizeAndSave() {
-    const activeFile = this.app.workspace.getActiveFile();
-    if (!activeFile) {
-      new Notice("当前没有活动文件，无法确定项目。");
-      return;
-    }
-    const project = this.projectOfPath(activeFile.path);
-    if (!project) {
-      new Notice("当前文件在根目录，不属于任何项目文件夹。");
-      return;
-    }
-
-    const live = this.app.workspace.getLayout();
-    const cleaned = this.cloneWorkspace(live);
-    if (cleaned.main) cleaned.main = this.pruneWorkspace(cleaned.main, project);
-    if (!cleaned.main) cleaned.main = this.emptyMainWorkspace();
-    cleaned.active = this.fixActiveWorkspace(cleaned);
-    cleaned.lastOpenFiles = this.collectOpenFilesWorkspace(cleaned);
-
-    await this.app.workspace.changeLayout(cleaned);
-    await this.saveWorkspace(project, cleaned);
-    await this.markActiveWorkspace(project);
-    new Notice(`已整理并保存「${project}」的布局。`);
-  }
-
-  projectOfPath(path) {
-    const abstract = this.app.vault.getAbstractFileByPath(path);
-    if (!(abstract instanceof TFile)) return null;
-    let folder = abstract.parent;
-    while (folder) {
-      if (folder.isRoot()) return null;
-      if (folder.parent && folder.parent.isRoot()) return folder.path;
-      folder = folder.parent;
-    }
-    return null;
-  }
-
-  pruneWorkspace(node, project) {
-    if (!node || typeof node !== "object") return null;
-    if (node.type === "leaf") {
-      return this.keepMainLeafWorkspace(node.state, project) ? node : null;
-    }
-    if (Array.isArray(node.children)) {
-      node.children = node.children
-        .map((child) => this.pruneWorkspace(child, project))
-        .filter((child) => child !== null);
-    }
-    if (node.type === "tabs" && (!node.children || node.children.length === 0)) {
-      return null;
-    }
-    if (node.type === "split") {
-      if (!node.children || node.children.length === 0) return null;
-      if (node.children.length === 1 && node.children[0].type === "split") {
-        return node.children[0];
-      }
-    }
-    return node;
-  }
-
-  keepMainLeafWorkspace(viewState, project) {
-    if (!viewState) return true;
-    const file = viewState.state && viewState.state.file;
-    if (
-      typeof file === "string" &&
-      file.length > 0 &&
-      FILE_VIEW_TYPES.has(viewState.type)
-    ) {
-      const projectOfFile = this.projectOfPath(file);
-      return projectOfFile === null || projectOfFile === project;
-    }
-    return true;
-  }
-
-  forEachLeafWorkspace(root, callback) {
-    if (!root || typeof root !== "object") return;
-    if (root.type === "leaf") {
-      callback(root);
-      return;
-    }
-    if (Array.isArray(root.children)) {
-      for (const child of root.children) {
-        this.forEachLeafWorkspace(child, callback);
-      }
-    }
-  }
-
-  fixActiveWorkspace(layout) {
-    const mainIds = [];
-    const allIds = [];
-    for (const region of ["main", "left", "right"]) {
-      if (!layout[region]) continue;
-      this.forEachLeafWorkspace(layout[region], (leaf) => {
-        if (leaf.id) {
-          allIds.push(leaf.id);
-          if (region === "main") mainIds.push(leaf.id);
-        }
-      });
-    }
-    if (layout.active && allIds.includes(layout.active)) return layout.active;
-    if (mainIds.length > 0) return mainIds[0];
-    if (allIds.length > 0) return allIds[0];
-    return "";
-  }
-
-  collectOpenFilesWorkspace(layout) {
-    const files = [];
-    for (const region of ["main", "left", "right"]) {
-      if (!layout[region]) continue;
-      this.forEachLeafWorkspace(layout[region], (leaf) => {
-        const viewState = leaf.state;
-        const file = viewState && viewState.state && viewState.state.file;
-        if (
-          typeof file === "string" &&
-          file &&
-          FILE_VIEW_TYPES.has(viewState.type)
-        ) {
-          files.push(file);
-        }
-      });
-    }
-    return files;
-  }
-
-  emptyMainWorkspace() {
-    const prefix = `fw${Date.now().toString(36)}`;
-    return {
-      id: prefix,
-      type: "split",
-      direction: "vertical",
-      children: [
-        {
-          id: `${prefix}a`,
-          type: "tabs",
-          children: [
-            {
-              id: `${prefix}b`,
-              type: "leaf",
-              state: { type: EMPTY_LEAF_TYPE, state: {} }
-            }
-          ]
-        }
-      ]
-    };
-  }
-
-  coreWorkspaces() {
-    const internal = this.app.internalPlugins;
-    if (!internal || typeof internal.getPluginById !== "function") return null;
-    const wrapper = internal.getPluginById("workspaces");
-    if (!wrapper || !wrapper.enabled || !wrapper.instance) return null;
-    return wrapper.instance;
-  }
-
-  workspacesPath() {
-    return normalizePath(`${this.app.vault.configDir}/workspaces.json`);
-  }
-
-  async readWorkspaces() {
-    const adapter = this.app.vault.adapter;
-    const path = this.workspacesPath();
-    try {
-      if (!(await adapter.exists(path))) return { workspaces: {} };
-      const raw = await adapter.read(path);
-      const parsed = JSON.parse(raw);
-      if (parsed && parsed.workspaces && typeof parsed.workspaces === "object") {
-        return {
-          workspaces: parsed.workspaces,
-          active: typeof parsed.active === "string" ? parsed.active : undefined
-        };
-      }
-      return { workspaces: {} };
-    } catch (error) {
-      console.warn("[valar-style-enhancement] 读取 workspaces.json 失败", error);
-      return { workspaces: {} };
-    }
-  }
-
-  async writeWorkspaces(data) {
-    const adapter = this.app.vault.adapter;
-    const finalPath = this.workspacesPath();
-    const tmpPath = `${finalPath}.tmp`;
-    const content = JSON.stringify(data, null, 2);
-    try {
-      await adapter.write(tmpPath, content);
-      try {
-        await adapter.rename(tmpPath, finalPath);
-      } catch {
-        if (await adapter.exists(finalPath)) await adapter.remove(finalPath);
-        await adapter.rename(tmpPath, finalPath);
-      }
-    } catch (error) {
-      console.warn("[valar-style-enhancement] 原子写入失败，回退直接写入", error);
-      try {
-        await adapter.write(finalPath, content);
-      } catch (error2) {
-        console.error("[valar-style-enhancement] 写入 workspaces.json 失败", error2);
-      }
-    }
-  }
-
-  async saveWorkspace(name, layout) {
-    const entry = {
-      main: this.cloneWorkspace(layout.main),
-      left: this.cloneWorkspace(layout.left),
-      right: this.cloneWorkspace(layout.right),
-      "left-ribbon": layout["left-ribbon"]
-        ? this.cloneWorkspace(layout["left-ribbon"])
-        : undefined,
-      active: layout.active,
-      mtime: new Date().toISOString()
-    };
-    const core = this.coreWorkspaces();
-    if (core && core.workspaces) {
-      core.workspaces[name] = entry;
-      await core.saveData();
-      return;
-    }
-    const data = await this.readWorkspaces();
-    data.workspaces[name] = entry;
-    await this.writeWorkspaces(data);
-  }
-
-  async markActiveWorkspace(name) {
-    const core = this.coreWorkspaces();
-    if (core && "activeWorkspace" in core) {
-      core.activeWorkspace = name;
-      await core.saveData();
-      return;
-    }
-    const data = await this.readWorkspaces();
-    data.active = name;
-    await this.writeWorkspaces(data);
-  }
-
-  cloneWorkspace(value) {
-    return JSON.parse(JSON.stringify(value) ?? "null");
   }
 
   // ===== 标题区块+大纲页面增强（替代官方「笔记重组」，与官方互斥、不依赖官方） =====
@@ -2546,6 +2563,45 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     const menu = new Menu();
     menu.addItem((item) =>
       item
+        .setTitle("复制标题=文本：整页大纲")
+        .setIcon("list-tree")
+        .onClick(() => void this.copyPageOutlineForFile(found.file))
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("复制正文=文本：所在标题+下级")
+        .setIcon("copy")
+        .onClick(() =>
+          void this.copyHeadingContent(
+            found.file,
+            found.heading.position && found.heading.position.start
+              ? found.heading.position.start.line
+              : 0
+          )
+        )
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("复制正文=图片：所在标题+下级")
+        .setIcon("image")
+        .onClick(() =>
+          void this.copyHeadingImage(
+            found.file,
+            found.heading.position && found.heading.position.start
+              ? found.heading.position.start.line
+              : 0
+          )
+        )
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("复制文件地址=文本")
+        .setIcon("map-pin")
+        .onClick(() => void this.copyFileAddress(found.file))
+    );
+    menu.addSeparator();
+    menu.addItem((item) =>
+      item
         .setTitle("当前章节移动到顶部")
         .setIcon("arrow-up-to-line")
         .onClick(() => void this.runOutlineHeadingTo("top", found.file, found.heading))
@@ -2561,6 +2617,12 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
         .setTitle("标题新建文件")
         .setIcon("file-plus")
         .onClick(() => void this.runOutlineHeadingNewFile(found.file, found.heading))
+    );
+    menu.addItem((item) =>
+      item
+        .setTitle("删除本标题")
+        .setIcon("trash")
+        .onClick(() => void this.runOutlineHeadingDelete(found.file, found.heading))
     );
 
     const leaf = this.getOutlineLeafForEl(outlineEl);
@@ -2578,7 +2640,7 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
       if (markers.has(markerKey)) {
         menu.addItem((item) =>
           item
-            .setTitle("去除标记 ❓")
+            .setTitle("去除临时标记 ❓")
             .setIcon("lucide-circle-help")
             .onClick(() => {
               markers.delete(markerKey);
@@ -2588,7 +2650,7 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
       } else {
         menu.addItem((item) =>
           item
-            .setTitle("标记 ❓")
+            .setTitle("增加临时标记 ❓")
             .setIcon("lucide-circle-help")
             .onClick(() => {
               markers.add(markerKey);
@@ -2805,80 +2867,35 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     );
   }
 
-  updateListEnhanceClass() {
+  updateClipEnhanceClass() {
     document.body.classList.toggle(
-      LIST_ENHANCE_CLASS,
-      this.settings.listQuoteEnterEnabled
+      CLIP_ENHANCE_CLASS,
+      this.settings.quoteFormatEnabled !== false
     );
   }
 
-  registerListQuoteExtensions() {
-    let ViewPlugin;
-    let Decoration;
-    let RangeSetBuilder;
-    try {
-      ViewPlugin = require("@codemirror/view").ViewPlugin;
-      Decoration = require("@codemirror/view").Decoration;
-      RangeSetBuilder = require("@codemirror/state").RangeSetBuilder;
-    } catch (error) {
-      console.warn(
-        "[valar-style-enhancement] 无法加载 CodeMirror 模块，列表内引用渲染不可用",
-        error
-      );
-      return;
-    }
-
-    const quoteWidget = new QuoteBorderWidget();
-    const listQuoteRe = /^([ \t]*)([-*+]|\d+[.)])([ \t]+)>\s/;
-
-    const buildDecorations = (view) => {
-      const builder = new RangeSetBuilder();
-      if (!this.settings.listQuoteEnterEnabled) return builder.finish();
-      const doc = view.state.doc;
-      for (const range of view.visibleRanges) {
-        const fromLine = doc.lineAt(range.from).number;
-        const toLine = doc.lineAt(range.to).number;
-        for (let lineNumber = fromLine; lineNumber <= toLine; lineNumber++) {
-          const line = doc.line(lineNumber);
-          const match = listQuoteRe.exec(line.text);
-          if (!match) continue;
-          const gtPos =
-            line.from + match[1].length + match[2].length + match[3].length;
-          builder.add(
-            gtPos,
-            gtPos,
-            Decoration.widget({ widget: quoteWidget, side: -1 })
-          );
-          builder.add(
-            gtPos,
-            gtPos + 1,
-            Decoration.mark({ class: "cm-formatting-quote" })
-          );
-          if (gtPos + 1 < line.to) {
-            builder.add(
-              gtPos + 1,
-              line.to,
-              Decoration.mark({ class: "cm-quote" })
-            );
+  /**
+   * 移动/合并后额外插一次大纲刷新：150ms 后重读大纲树并同步着色与块长圆点。
+   * 只刷这一次，之后的更新交给 Obsidian 自然刷新（元数据缓存事件、DOM 观察器），
+   * 不做高频重复刷新。
+   */
+  refreshOutlineViews() {
+    if (this.outlineRefreshTimer) clearTimeout(this.outlineRefreshTimer);
+    this.outlineRefreshTimer = window.setTimeout(() => {
+      this.outlineRefreshTimer = null;
+      for (const leaf of this.app.workspace.getLeavesOfType("outline")) {
+        const view = leaf.view;
+        if (view && typeof view.reload === "function") {
+          try {
+            view.reload();
+          } catch (error) {
+            /* 核心 API 变化时静默降级 */
           }
         }
       }
-      return builder.finish();
-    };
-
-    const listViewPlugin = ViewPlugin.fromClass(
-      class {
-        constructor(view) {
-          this.decorations = buildDecorations(view);
-        }
-        update(update) {
-          this.decorations = buildDecorations(update.view);
-        }
-      },
-      { decorations: (value) => value.decorations }
-    );
-
-    this.registerEditorExtension(listViewPlugin);
+      this.scheduleOutlineStamp();
+      this.refreshOutlineLenHint();
+    }, 150);
   }
 
   screenDots(screens) {
@@ -2886,7 +2903,7 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     return "▪".repeat(count);
   }
 
-  refreshOutlineLenHint() {
+  refreshOutlineLenHint(editorText) {
     if (!this.isNoteComposerEnabled() || !this.settings.outlineLenHintEnabled) {
       this.clearOutlineLenHint();
       return;
@@ -2905,67 +2922,72 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
       return;
     }
 
-    let dots = "";
     try {
       const cursorLine = view.editor.getCursor().line;
-      const fileCache = view.file
-        ? this.app.metadataCache.getFileCache(view.file)
-        : null;
-      const headings = (fileCache && fileCache.headings) || [];
-      let current = null;
-      for (const heading of headings) {
-        if (heading.position.start.line <= cursorLine) current = heading;
-        else break;
-      }
-      if (!current) {
+      const lines = (editorText || view.editor.getValue()).split("\n");
+      const mask = smComputeCodeMask(lines);
+      const section = smFindSection(lines, cursorLine, mask);
+      if (!section) {
+        this.outlineLenDots = null;
         this.clearOutlineLenHint();
         return;
       }
-      let endLine = view.editor.lineCount();
-      for (const heading of headings) {
-        if (
-          heading.position.start.line > current.position.start.line &&
-          heading.level <= current.level
-        ) {
-          endLine = heading.position.start.line;
-          break;
-        }
-      }
-      const sectionLines = Math.max(
-        1,
-        endLine - current.position.start.line
+      const sectionLines = smCountSectionLines(
+        lines,
+        section.start,
+        section.end,
+        mask
       );
       const screens = Math.max(
         1,
-        Math.round(sectionLines / OUTLINE_SCREEN_LINES)
+        Math.round(
+          sectionLines /
+            (this.settings.outlineScreenLines ||
+              DEFAULT_SETTINGS.outlineScreenLines)
+        )
       );
-      dots = this.screenDots(screens);
+      this.outlineLenDots = this.screenDots(screens);
     } catch (error) {
       console.warn("[valar-style-enhancement] 计算大纲块长失败", error);
+      this.outlineLenDots = null;
       this.clearOutlineLenHint();
       return;
     }
 
-    for (const leaf of this.app.workspace.getLeavesOfType("outline")) {
-      const el = leaf.view && leaf.view.containerEl;
-      if (!el) continue;
-      const active = el.querySelector(".tree-item-self.is-active");
-      const olds = el.querySelectorAll(".valar-outline-len");
-      for (const node of olds) {
-        if (!active || node.parentElement !== active) node.remove();
+    this.applyOutlineLenHint();
+  }
+
+  applyOutlineLenHint() {
+    const dots =
+      this.isNoteComposerEnabled() && this.settings.outlineLenHintEnabled
+        ? this.outlineLenDots || ""
+        : "";
+    this.applyingOutlineLenHint = true;
+    try {
+      for (const leaf of this.app.workspace.getLeavesOfType("outline")) {
+        const el = leaf.view && leaf.view.containerEl;
+        if (!el) continue;
+        const active = el.querySelector(".tree-item-self.is-active");
+        const olds = el.querySelectorAll(".valar-outline-len");
+        for (const node of olds) {
+          if (!active || !dots || node.parentElement !== active) node.remove();
+        }
+        if (!active || !dots) continue;
+        let span = active.querySelector(".valar-outline-len");
+        if (!span) {
+          span = document.createElement("span");
+          span.className = "valar-outline-len";
+          active.appendChild(span);
+        }
+        if (span.textContent !== dots) span.textContent = dots;
       }
-      if (!active || !dots) continue;
-      let span = active.querySelector(".valar-outline-len");
-      if (!span) {
-        span = document.createElement("span");
-        span.className = "valar-outline-len";
-        active.appendChild(span);
-      }
-      if (span.textContent !== dots) span.textContent = dots;
+    } finally {
+      this.applyingOutlineLenHint = false;
     }
   }
 
   clearOutlineLenHint() {
+    this.outlineLenDots = null;
     for (const leaf of this.app.workspace.getLeavesOfType("outline")) {
       const el = leaf.view && leaf.view.containerEl;
       if (!el) continue;
@@ -3028,6 +3050,31 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     this.runSelectionToNewFile(editor, view);
   }
 
+  async runOutlineHeadingDelete(file, heading) {
+    if (!this.isNoteComposerEnabled()) return;
+    const line =
+      heading.position && heading.position.start ? heading.position.start.line : 0;
+    const { editor } = await this.openEditorAtHeading(file, line);
+    if (!editor) return;
+    this.runDeleteHeading(editor);
+  }
+
+  runDeleteHeading(editor) {
+    if (!editor || typeof editor.getValue !== "function") return;
+    const lines = editor.getValue().split("\n");
+    const section = smFindSection(lines, editor.getCursor().line);
+    if (!section) {
+      new Notice("光标不在任何标题章节内。");
+      return;
+    }
+    const range = this.getSectionEditorRange(lines, section);
+    // 用编辑器事务删除（先选中整节再替换为空），Ctrl+Z 可恢复。
+    editor.setSelection(range.from, range.to);
+    editor.replaceSelection("");
+    this.refreshOutlineViews();
+    new Notice(`已删除「${section.title}」。`);
+  }
+
   async performMerge(source, target, direction) {
     try {
       if (source.path === target.path) {
@@ -3049,6 +3096,7 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
       );
       await this.app.vault.modify(target, merged);
       await this.app.vault.delete(source);
+      this.refreshOutlineViews();
       new Notice(
         `已把「${source.basename}」合并到「${target.basename}」${direction === "top" ? "顶部" : "尾部"}。`
       );
@@ -3068,16 +3116,43 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     const targetLines = targetText.split("\n");
     const blockLines = smNormalizeBlock(blockText.split("\n"));
     const blankCount = this.settings.sectionMoverBlankLines;
-    const blanks = smBlankLines(blankCount);
+    const mask = smComputeCodeMask(targetLines);
     let lines;
     if (direction === "top") {
       const fmEnd = smFrontmatterEndLine(targetLines);
-      const frontmatter = targetLines.slice(0, fmEnd);
-      const body = smTrimLeadingBlanks(targetLines.slice(fmEnd));
-      lines = [...frontmatter, ...blanks, ...blockLines, ...blanks, ...body];
+      // 顶部插入点 = frontmatter 之后、第一个「级别不高于挪入块首标题」的标题行之前。
+      // 例：目标开头是 >A / 正文 / >B / 三级标题 / >C / 二级标题，挪入二级标题时，
+      // 落点取二级标题之前（位置 C）而不是三级标题之前（位置 B），避免吞掉更低级的标题。
+      const blockLevel = smFirstHeadingLevel(blockLines);
+      let insertIndex = fmEnd;
+      for (let i = fmEnd; i < targetLines.length; i += 1) {
+        if (mask[i]) continue;
+        const level = smHeadingLevel(targetLines[i]);
+        if (level !== null && level <= blockLevel) {
+          insertIndex = i;
+          break;
+        }
+      }
+      const head = smTrimTrailingBlanks(targetLines.slice(0, insertIndex));
+      const body = smTrimLeadingBlanks(targetLines.slice(insertIndex));
+      const prevInCode = insertIndex > 0 && mask[insertIndex - 1];
+      const sep = smSeparatorBlanks(
+        blankCount,
+        head.length > 0 ? head[head.length - 1] : "",
+        prevInCode,
+        blockLines.length > 0 ? blockLines[blockLines.length - 1] : ""
+      );
+      lines = [...head, ...sep.before, ...blockLines, ...sep.after, ...body];
     } else {
       const body = smTrimTrailingBlanks(targetLines);
-      lines = [...body, ...blanks, ...blockLines, ...blanks];
+      const prevInCode = targetLines.length > 0 && mask[targetLines.length - 1];
+      const sep = smSeparatorBlanks(
+        blankCount,
+        body.length > 0 ? body[body.length - 1] : "",
+        prevInCode,
+        blockLines.length > 0 ? blockLines[blockLines.length - 1] : ""
+      );
+      lines = [...body, ...sep.before, ...blockLines, ...sep.after];
     }
     let text = lines.join("\n");
     if (!text.endsWith("\n")) text += "\n";
@@ -3094,7 +3169,9 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
       const targetText = await this.app.vault.read(target);
       const merged = this.mergeNoteLines(targetText, selection, direction);
       await this.app.vault.modify(target, merged);
-      editor.replaceSelection(this.buildReplacement(sourceFile, target));
+      // 移动命令不留下链接，原处直接留空。
+      editor.replaceSelection("");
+      this.refreshOutlineViews();
       new Notice(
         `已把所选内容移动到「${target.basename}」${direction === "top" ? "顶部" : "尾部"}。`
       );
@@ -3122,9 +3199,10 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
       const targetText = await this.app.vault.read(target);
       const merged = this.mergeNoteLines(targetText, block.join("\n"), direction);
       await this.app.vault.modify(target, merged);
-      const replacement = this.buildReplacement(sourceFile, target);
       editor.setSelection(range.from, range.to);
-      editor.replaceSelection(replacement);
+      // 移动命令不留下链接，原处直接留空。
+      editor.replaceSelection("");
+      this.refreshOutlineViews();
       new Notice(
         `已把「${section.title}」移动到「${target.basename}」${direction === "top" ? "顶部" : "尾部"}。`
       );
@@ -3136,39 +3214,59 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
 
   moveHeadingWithinSameNote(editor, original, section, block, direction) {
     const lines = original.split("\n");
-    const blanks = smBlankLines(this.settings.sectionMoverBlankLines);
+    const blankCount = this.settings.sectionMoverBlankLines;
     const before = smTrimTrailingBlanks(lines.slice(0, section.start));
     const after = smTrimLeadingBlanks(lines.slice(section.end));
     const rest = [...before, ...after];
+    const mask = smComputeCodeMask(rest);
     let newLines;
     let blockStart;
     if (direction === "top") {
       const fmEnd = smFrontmatterEndLine(rest);
-      const frontmatter = rest.slice(0, fmEnd);
-      const body = smTrimLeadingBlanks(rest.slice(fmEnd));
-      newLines = [...frontmatter, ...blanks, ...block, ...blanks, ...body];
-      blockStart = frontmatter.length + blanks.length;
+      // 与外部挪入一致：落点 = frontmatter 之后、第一个级别不高于本标题的标题之前，
+      // 避免把更低级的标题卷进本标题的章节。
+      const blockLevel = section && section.level ? section.level : 7;
+      let insertIndex = fmEnd;
+      for (let i = fmEnd; i < rest.length; i += 1) {
+        if (mask[i]) continue;
+        const level = smHeadingLevel(rest[i]);
+        if (level !== null && level <= blockLevel) {
+          insertIndex = i;
+          break;
+        }
+      }
+      const head = smTrimTrailingBlanks(rest.slice(0, insertIndex));
+      const body = smTrimLeadingBlanks(rest.slice(insertIndex));
+      const prevInCode = insertIndex > 0 && mask[insertIndex - 1];
+      const sep = smSeparatorBlanks(
+        blankCount,
+        head.length > 0 ? head[head.length - 1] : "",
+        prevInCode,
+        block.length > 0 ? block[block.length - 1] : ""
+      );
+      newLines = [...head, ...sep.before, ...block, ...sep.after, ...body];
+      blockStart = head.length + sep.before.length;
     } else {
       const body = smTrimTrailingBlanks(rest);
-      newLines = [...body, ...blanks, ...block, ...blanks];
-      blockStart = body.length + blanks.length;
+      const prevInCode = rest.length > 0 && mask[rest.length - 1];
+      const sep = smSeparatorBlanks(
+        blankCount,
+        body.length > 0 ? body[body.length - 1] : "",
+        prevInCode,
+        block.length > 0 ? block[block.length - 1] : ""
+      );
+      newLines = [...body, ...sep.before, ...block, ...sep.after];
+      blockStart = body.length + sep.before.length;
     }
     let text = newLines.join("\n");
     if (original.endsWith("\n") && !text.endsWith("\n")) text += "\n";
     editor.setValue(text);
     const cursorLine = Math.min(Math.max(blockStart, 0), newLines.length - 1);
     editor.setCursor({ line: cursorLine, ch: 0 });
+    this.refreshOutlineViews();
     new Notice(
       `已把「${section.title}」移动到本笔记${direction === "top" ? "顶部" : "尾部"}。`
     );
-  }
-
-  buildReplacement(sourceFile, target) {
-    const mode = this.settings.noteComposerReplacement;
-    if (mode === "none") return "";
-    if (!sourceFile || !(target instanceof TFile)) return "";
-    const link = this.app.fileManager.generateMarkdownLink(target, sourceFile.path);
-    return mode === "embed" ? `!${link}` : link;
   }
 
   getSectionEditorRange(lines, section) {
@@ -3230,33 +3328,564 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     );
   }
 
-  async copyPageOutline(editor) {
+  /** 复制本页大纲：把整页标题提取成有深度的无序列表（跳过代码块里的假标题）。 */
+  async copyPageOutlineForFile(file) {
     try {
-      const headings = smExtractOutline(editor.getValue());
-      if (headings.length === 0) {
-        new Notice("本页没有标题。");
-        return;
-      }
+      const text = await this.app.vault.read(file);
+      const lines = text.replace(/\r\n?/g, "\n").split("\n");
+      const mask = smComputeCodeMask(lines);
       const stack = [];
-      const items = headings.map((heading) => {
-        while (
-          stack.length > 0 &&
-          stack[stack.length - 1].level >= heading.level
-        ) {
+      const items = [];
+      for (let i = 0; i < lines.length; i += 1) {
+        if (mask[i]) continue;
+        const level = smHeadingLevel(lines[i]);
+        if (level === null) continue;
+        const title = smHeadingText(lines[i]);
+        while (stack.length > 0 && stack[stack.length - 1].level >= level) {
           stack.pop();
         }
         const depth = stack.length;
-        stack.push({ level: heading.level });
-        return { ...heading, depth };
-      });
-      const markdown = items
-        .map((item) => `${"  ".repeat(item.depth)}- ${item.level}#${item.title}`)
-        .join("\n");
-      await navigator.clipboard.writeText(markdown);
+        stack.push({ level });
+        items.push(`${"  ".repeat(depth)}- ${level}#${title}`);
+      }
+      if (items.length === 0) {
+        new Notice("本页没有标题。");
+        return;
+      }
+      await navigator.clipboard.writeText(items.join("\n"));
       new Notice("已复制本页大纲。");
     } catch (error) {
-      console.error("[valar-style-enhancement] 复制大纲失败", error);
-      new Notice("复制大纲失败，请手动复制。");
+      console.error("[valar-style-enhancement] 复制本页大纲失败", error);
+      new Notice("复制本页大纲失败，请手动复制。");
+    }
+  }
+
+  /** 复制正文：所在标题 + 下级——把该标题章节的原文（含子标题与正文）复制到剪贴板。 */
+  async copyHeadingContent(file, headingLine) {
+    try {
+      const text = await this.app.vault.read(file);
+      const lines = text.replace(/\r\n?/g, "\n").split("\n");
+      const mask = smComputeCodeMask(lines);
+      const section = smFindSection(lines, headingLine, mask);
+      if (!section) {
+        new Notice("找不到该标题章节。");
+        return;
+      }
+      const block = smNormalizeBlock(lines.slice(section.start, section.end));
+      if (block.length === 0) {
+        new Notice("该标题下没有内容。");
+        return;
+      }
+      await navigator.clipboard.writeText(block.join("\n"));
+      new Notice("已复制该标题的正文。");
+    } catch (error) {
+      console.error("[valar-style-enhancement] 复制标题正文失败", error);
+      new Notice("复制标题正文失败，请手动复制。");
+    }
+  }
+
+  /** 复制正文=图片：所在标题+下级——把该标题章节渲染成手机查看宽度的图片并复制。 */
+  async copyHeadingImage(file, headingLine) {
+    try {
+      const text = await this.app.vault.read(file);
+      const lines = text.replace(/\r\n?/g, "\n").split("\n");
+      const mask = smComputeCodeMask(lines);
+      const section = smFindSection(lines, headingLine, mask);
+      if (!section) {
+        new Notice("找不到该标题章节。");
+        return;
+      }
+      const block = smNormalizeBlock(lines.slice(section.start, section.end));
+      if (block.length === 0) {
+        new Notice("该标题下没有内容。");
+        return;
+      }
+      const theme = this.readImageTheme();
+      const width = this.settings.copyImageWidth || DEFAULT_SETTINGS.copyImageWidth;
+      // 高度预防上限，避免超长内容生成超大画布
+      const canvas = this.renderMarkdownBlockImage(block, theme, width, 24000);
+      if (!canvas) {
+        new Notice("内容过长，图片高度超出限制，已取消复制。");
+        return;
+      }
+      const blob = await new Promise((resolve, reject) => {
+        canvas.toBlob(
+          (value) => (value ? resolve(value) : reject(new Error("canvas.toBlob 失败"))),
+          "image/png"
+        );
+      });
+      if (blob.size > 10 * 1024 * 1024) {
+        new Notice("内容过长，生成的图片超过 10MB，已取消复制。");
+        return;
+      }
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      new Notice("已复制该标题正文的图片。");
+    } catch (error) {
+      console.error("[valar-style-enhancement] 复制正文图片失败", error);
+      new Notice("复制正文图片失败，请手动复制。");
+    }
+  }
+
+  /** 读取当前启用的 Obsidian 主题变量，图片渲染时继承主题配色与字体。 */
+  readImageTheme() {
+    const dark = document.body.classList.contains("theme-dark");
+    const cs = getComputedStyle(document.body);
+    const get = (name, fallback) => {
+      const value = cs.getPropertyValue(name);
+      if (!value) return fallback;
+      const trimmed = value.trim();
+      if (!trimmed || trimmed.startsWith("var(")) return fallback;
+      return trimmed;
+    };
+    return {
+      background: get("--background-primary", dark ? "#1e1e1e" : "#ffffff"),
+      text: get("--text-normal", dark ? "#dcdcdc" : "#1e1e1e"),
+      muted: get("--text-muted", dark ? "#9a9a9a" : "#666666"),
+      accent: get("--interactive-accent", dark ? "#a882ff" : "#6d4fd1"),
+      quoteBg: get(
+        "--blockquote-background-color",
+        dark ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.04)"
+      ),
+      quoteBorder: get("--blockquote-border-color", dark ? "#a882ff" : "#6d4fd1"),
+      codeBg: get("--background-secondary", dark ? "#2d2d2d" : "#f0f0f0"),
+      headerBg: get("--background-secondary", dark ? "#2d2d2d" : "#f0f0f0"),
+      grid: get("--background-modifier-border", dark ? "#444444" : "#d0d0d0"),
+      fontFamily: get(
+        "--font-text",
+        '"Segoe UI", "Microsoft YaHei", sans-serif'
+      ),
+      monoFamily: get("--font-monospace", 'Consolas, "Courier New", monospace'),
+      baseSize: parseFloat(cs.fontSize) || 12,
+      headingH1: get("--heading-h1-color", null),
+      headingColors: [1, 2, 3, 4, 5, 6].map((level) =>
+        get(`--h${level}-color`, null)
+      )
+    };
+  }
+
+  /**
+   * 把一组 markdown 行按「渲染结果」画成图片：标题去 # 分级放大、引用画成带左竖线的块、
+   * 列表显示项目符号、行内粗体/斜体/代码/链接生效、代码块带背景。
+   * 颜色与字体继承当前主题；宽度默认手机查看宽度（可调）；表格超宽整体挤窄、不裁边。
+   * maxHeight 超限时返回 null。
+   */
+  renderMarkdownBlockImage(lines, theme, width, maxHeight) {
+    const targetWidth = width;
+    const pad = 10;
+    const contentWidth = targetWidth - pad * 2;
+    const baseSize = theme.baseSize;
+    const cellPadX = 6;
+    const cellPadY = 4;
+    const accent = theme.accent;
+    const quoteBg = theme.quoteBg;
+    const quoteBorder = theme.quoteBorder;
+    const codeBg = theme.codeBg;
+    const bodyFont = (size, style) => {
+      const weight = style.includes("bold") ? "bold " : "";
+      const slant = style.includes("italic") ? "italic " : "";
+      return `${slant}${weight}${size}px ${theme.fontFamily}`;
+    };
+    const monoFont = (size) => `${size}px ${theme.monoFamily}`;
+    const fontOf = (seg, size) =>
+      seg.style === "code" ? monoFont(size) : bodyFont(size, seg.style);
+    const headingSize = (level) =>
+      Math.round(
+        baseSize * (level === 1 ? 1.5 : level === 2 ? 1.33 : level === 3 ? 1.17 : 1.08)
+      );
+    const headingColor = (level) =>
+      (level === 1 ? theme.headingH1 : null) ||
+      theme.headingColors[level - 1] ||
+      theme.text;
+    const lineHeightOf = (size) => Math.round(size * 1.45);
+    const baselineOf = (size) => Math.round(size * 0.82);
+    const measure = document.createElement("canvas").getContext("2d");
+
+    // 行内解析：粗体、斜体、行内代码、删除线、链接
+    const parseInline = (text) => {
+      const segs = [];
+      const re =
+        /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*)|(~~[^~]+~~)|(\[[^\]]+\]\([^)]*\))/g;
+      let last = 0;
+      for (const m of text.matchAll(re)) {
+        if (m.index > last) segs.push({ text: text.slice(last, m.index), style: "" });
+        const raw = m[0];
+        if (raw.startsWith("`")) segs.push({ text: raw.slice(1, -1), style: "code" });
+        else if (raw.startsWith("**")) segs.push({ text: raw.slice(2, -2), style: "bold" });
+        else if (raw.startsWith("~~")) segs.push({ text: raw.slice(2, -2), style: "strike" });
+        else if (raw.startsWith("[")) {
+          const mm = /^\[([^\]]+)\]\([^)]*\)$/.exec(raw);
+          segs.push({ text: mm ? mm[1] : raw, style: "link" });
+        } else segs.push({ text: raw.slice(1, -1), style: "italic" });
+        last = m.index + raw.length;
+      }
+      if (last < text.length) segs.push({ text: text.slice(last), style: "" });
+      return segs;
+    };
+
+    // 行内片段折行，保留每段的样式
+    const wrapSegs = (segs, maxWidth, size) => {
+      const lines = [];
+      let cur = [];
+      let curWidth = 0;
+      for (const seg of segs) {
+        if (!seg.text) continue;
+        measure.font = fontOf(seg, size);
+        let start = 0;
+        while (start < seg.text.length) {
+          let n = 0;
+          let pieceWidth = 0;
+          while (start + n < seg.text.length) {
+            const nextWidth = measure.measureText(
+              seg.text.slice(start, start + n + 1)
+            ).width;
+            if (n > 0 && curWidth + nextWidth > maxWidth) break;
+            pieceWidth = nextWidth;
+            n += 1;
+            if (n === 1 && curWidth + pieceWidth > maxWidth) break;
+          }
+          if (n === 1 && cur.length && curWidth + pieceWidth > maxWidth) {
+            // 当前行连第一个字符都放不下：换行重试同一个字符
+            lines.push(cur);
+            cur = [];
+            curWidth = 0;
+            continue;
+          }
+          if (n === 0) {
+            // 行首单字符比整行还宽：硬放一个，避免死循环
+            n = 1;
+            pieceWidth = measure.measureText(seg.text.slice(start, 1)).width;
+          }
+          cur.push({ text: seg.text.slice(start, start + n), style: seg.style });
+          curWidth += pieceWidth;
+          start += n;
+        }
+      }
+      if (cur.length || lines.length === 0) lines.push(cur);
+      return lines;
+    };
+
+    const classify = (line) => {
+      const t = line.trimStart();
+      const indent = line.length - t.length;
+      if (!t) return { type: "blank" };
+      const hm = /^(#{1,6})\s+(.*)$/.exec(t);
+      if (hm) return { type: "heading", level: hm[1].length, text: hm[2].trim(), indent };
+      const task = /^\[([ xX])\]\s+(.*)$/.exec(t);
+      if (task) {
+        return { type: "list", marker: task[1] === " " ? "☐" : "☑", text: task[2], indent };
+      }
+      const ul = /^([-*+])\s+(.*)$/.exec(t);
+      if (ul) return { type: "list", marker: "•", text: ul[2], indent };
+      const ol = /^(\d+)[.)]\s+(.*)$/.exec(t);
+      if (ol) return { type: "list", marker: `${ol[1]}.`, text: ol[2], indent };
+      if (/^([-*_])\1{2,}\s*$/.test(t)) return { type: "hr" };
+      return { type: "text", text: t, indent };
+    };
+
+    // 分块：表格 / 代码块 / 引用块 / 普通文本
+    const blocks = [];
+    let i = 0;
+    while (i < lines.length) {
+      const isTableHead =
+        smIsTableRowLine(lines[i]) &&
+        i + 1 < lines.length &&
+        smIsTableSeparatorLine(lines[i + 1]);
+      if (isTableHead || smIsTableSeparatorLine(lines[i])) {
+        // 以分隔行为锚点收表格：向上收列数一致的表头行，向下收列数一致的数据行。
+        const sepIndex = isTableHead ? i + 1 : i;
+        const colCount = smSplitTableCells(lines[sepIndex]).length;
+        let start = sepIndex;
+        while (start > 0 && smIsTableRowLine(lines[start - 1])) {
+          if (smSplitTableCells(lines[start - 1]).length !== colCount) break;
+          start -= 1;
+        }
+        let end = sepIndex + 1;
+        while (end < lines.length && smIsTableRowLine(lines[end])) {
+          if (smSplitTableCells(lines[end]).length !== colCount) break;
+          end += 1;
+        }
+        const parsed = smParseMarkdownTable(lines.slice(start, end));
+        if (parsed) blocks.push({ type: "table", parsed });
+        i = end;
+        continue;
+      }
+      if (/^\s*(`{3,}|~{3,})/.test(lines[i])) {
+        i += 1;
+        const body = [];
+        while (i < lines.length && !/^\s*(`{3,}|~{3,})/.test(lines[i])) {
+          body.push(lines[i]);
+          i += 1;
+        }
+        if (i < lines.length) i += 1;
+        blocks.push({ type: "code", body });
+        continue;
+      }
+      if (/^\s*>/.test(lines[i])) {
+        const start = i;
+        while (i < lines.length && /^\s*>/.test(lines[i])) i += 1;
+        blocks.push({ type: "quote", lines: lines.slice(start, i) });
+        continue;
+      }
+      const start = i;
+      while (
+        i < lines.length &&
+        !smIsTableSeparatorLine(lines[i]) &&
+        !(
+          smIsTableRowLine(lines[i]) &&
+          i + 1 < lines.length &&
+          smIsTableSeparatorLine(lines[i + 1])
+        ) &&
+        !/^\s*(`{3,}|~{3,})/.test(lines[i]) &&
+        !/^\s*>/.test(lines[i])
+      ) {
+        i += 1;
+      }
+      if (i === start) i += 1;
+      blocks.push({ type: "text", lines: lines.slice(start, i) });
+    }
+
+    // 布局：先算每块的行与高，再绘制
+    const layout = [];
+    let totalHeight = pad;
+    const pushLine = (item) => {
+      layout.push(item);
+      totalHeight += item.h;
+    };
+    for (const block of blocks) {
+      if (block.type === "table") {
+        const { header, body } = block.parsed;
+        const rowsRaw = [header, ...body];
+        const colCount = Math.max(1, ...rowsRaw.map((row) => row.length));
+        const padded = rowsRaw.map((row) => {
+          const out = row.slice();
+          while (out.length < colCount) out.push("");
+          return out;
+        });
+        // 表头整体加粗（保持行内代码等宽样式）
+        const headerSegs = (cell) =>
+          parseInline(cell).map((seg) => ({
+            text: seg.text,
+            style:
+              seg.style !== "code"
+                ? seg.style ? `bold ${seg.style}` : "bold"
+                : seg.style
+          }));
+        let colWidths = [];
+        for (let c = 0; c < colCount; c += 1) {
+          let maxW = 0;
+          for (let r = 0; r < padded.length; r += 1) {
+            const segs = r === 0 ? headerSegs(padded[r][c] || "") : parseInline(padded[r][c] || "");
+            let w = 0;
+            for (const seg of segs) {
+              measure.font = fontOf(seg, baseSize);
+              w += measure.measureText(seg.text).width;
+            }
+            maxW = Math.max(maxW, w);
+          }
+          colWidths.push(maxW + cellPadX * 2);
+        }
+        let totalW = colWidths.reduce((a, b) => a + b, 0);
+        if (totalW > contentWidth) {
+          // 整体按比例挤窄到恰好放进内容宽度，不设下限，保证表格永不超出画布
+          colWidths = colWidths.map((w) => (w / totalW) * contentWidth);
+        }
+        const tableRows = [];
+        let h = 0;
+        for (let r = 0; r < padded.length; r += 1) {
+          let maxLines = 1;
+          const cells = padded[r].map((cell, c) => {
+            const wrapped = wrapSegs(
+              r === 0 ? headerSegs(cell) : parseInline(cell),
+              Math.max(12, colWidths[c] - cellPadX * 2),
+              baseSize
+            );
+            maxLines = Math.max(maxLines, wrapped.length);
+            return wrapped;
+          });
+          const rowH = maxLines * lineHeightOf(baseSize) + cellPadY * 2;
+          tableRows.push({ cells, rowH, isHeader: r === 0 });
+          h += rowH;
+        }
+        h += 2;
+        pushLine({ type: "table", colWidths, tableRows, h });
+      } else if (block.type === "quote") {
+        const rows = [];
+        let h = 6;
+        for (const line of block.lines) {
+          const text = line.trimStart().replace(/^>\s?/, "");
+          const segRows = wrapSegs(parseInline(text), contentWidth - 20, baseSize);
+          rows.push({ segRows });
+          h += segRows.length * lineHeightOf(baseSize);
+        }
+        h += 6;
+        pushLine({ type: "quote", rows, h });
+      } else if (block.type === "code") {
+        const rows = block.body.map((line) => line.replace(/\s+$/, ""));
+        const h = 6 + rows.length * lineHeightOf(baseSize) + 6;
+        pushLine({ type: "code", rows, h });
+      } else {
+        for (const line of block.lines) {
+          const info = classify(line);
+          if (info.type === "blank") {
+            pushLine({ type: "line", kind: "blank", h: lineHeightOf(baseSize) });
+            continue;
+          }
+          if (info.type === "hr") {
+            pushLine({ type: "line", kind: "hr", h: 12 });
+            continue;
+          }
+          const size =
+            info.type === "heading" ? headingSize(info.level) : baseSize;
+          const indent = info.indent || 0;
+          let markerWidth = 0;
+          if (info.type === "list") {
+            measure.font = bodyFont(baseSize, "");
+            markerWidth = Math.ceil(measure.measureText(info.marker).width) + 6;
+          }
+          const maxWidth = contentWidth - indent - markerWidth;
+          const segRows = wrapSegs(parseInline(info.text), Math.max(12, maxWidth), size);
+          pushLine({
+            type: "line",
+            kind: info.type,
+            marker: info.marker,
+            indent,
+            markerWidth,
+            size,
+            color: info.type === "heading" ? headingColor(info.level) : null,
+            segRows,
+            h: segRows.length * lineHeightOf(size)
+          });
+        }
+      }
+    }
+    totalHeight += pad;
+    if (maxHeight && totalHeight > maxHeight) return null;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = targetWidth;
+    canvas.height = Math.max(1, Math.ceil(totalHeight));
+    const ctx = canvas.getContext("2d");
+    const bg = theme.background;
+    const textColor = theme.text;
+    const mutedColor = theme.muted;
+    const gridColor = theme.grid;
+    const headerBg = theme.headerBg;
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    const drawSegs = (segs, startX, baseY, size, defaultColor) => {
+      let x = startX;
+      let y = baseY;
+      for (const seg of segs) {
+        ctx.font = fontOf(seg, size);
+        const w = ctx.measureText(seg.text).width;
+        if (seg.style === "code") {
+          ctx.fillStyle = codeBg;
+          ctx.fillRect(x - 1, y - lineHeightOf(size) + 2, w + 2, lineHeightOf(size));
+        }
+        ctx.fillStyle = seg.style === "link" ? accent : defaultColor || textColor;
+        ctx.fillText(seg.text, x, y);
+        if (seg.style === "strike") {
+          ctx.strokeStyle = textColor;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(x, y - 3);
+          ctx.lineTo(x + w, y - 3);
+          ctx.stroke();
+        }
+        x += w;
+      }
+    };
+
+    let y = pad;
+    for (const item of layout) {
+      if (item.type === "line") {
+        if (item.kind === "blank") {
+          y += item.h;
+          continue;
+        }
+        if (item.kind === "hr") {
+          ctx.strokeStyle = gridColor;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(pad, y + 6);
+          ctx.lineTo(targetWidth - pad, y + 6);
+          ctx.stroke();
+          y += item.h;
+          continue;
+        }
+        const x0 = pad + item.indent;
+        if (item.kind === "list") {
+          ctx.font = bodyFont(baseSize, "");
+          ctx.fillStyle = mutedColor;
+          ctx.fillText(item.marker, x0, y + baselineOf(item.size));
+        }
+        const textX = item.kind === "list" ? x0 + item.markerWidth : x0;
+        for (const segs of item.segRows) {
+          drawSegs(segs, textX, y + baselineOf(item.size), item.size, item.color);
+          y += lineHeightOf(item.size);
+        }
+      } else if (item.type === "quote") {
+        ctx.fillStyle = quoteBg;
+        ctx.fillRect(pad, y, contentWidth, item.h);
+        ctx.fillStyle = quoteBorder;
+        ctx.fillRect(pad, y, 3, item.h);
+        let qy = y + 6 + baselineOf(baseSize);
+        for (const row of item.rows) {
+          for (const segs of row.segRows) {
+            drawSegs(segs, pad + 12, qy, baseSize);
+            qy += lineHeightOf(baseSize);
+          }
+        }
+        y += item.h;
+      } else if (item.type === "code") {
+        ctx.fillStyle = codeBg;
+        ctx.fillRect(pad, y, contentWidth, item.h);
+        ctx.fillStyle = textColor;
+        ctx.font = monoFont(baseSize);
+        let cy = y + 6 + baselineOf(baseSize);
+        for (const text of item.rows) {
+          ctx.fillText(text, pad + 6, cy);
+          cy += lineHeightOf(baseSize);
+        }
+        y += item.h;
+      } else {
+        for (const row of item.tableRows) {
+          const width = item.colWidths.reduce((a, b) => a + b, 0);
+          ctx.fillStyle = row.isHeader ? headerBg : bg;
+          ctx.fillRect(pad, y, width, row.rowH);
+          let x = pad;
+          for (let c = 0; c < row.cells.length; c += 1) {
+            ctx.strokeStyle = gridColor;
+            ctx.lineWidth = 1;
+            ctx.strokeRect(x + 0.5, y + 0.5, item.colWidths[c], row.rowH);
+            let ty = y + cellPadY + baselineOf(baseSize);
+            for (const segs of row.cells[c]) {
+              drawSegs(segs, x + cellPadX, ty, baseSize);
+              ty += lineHeightOf(baseSize);
+            }
+            x += item.colWidths[c];
+          }
+          y += row.rowH;
+        }
+        y += 2;
+      }
+    }
+    return canvas;
+  }
+
+  async copyFileAddress(file) {
+    if (!(file instanceof TFile)) return;
+    const folderName = file.parent && !file.parent.isRoot()
+      ? file.parent.name
+      : null;
+    const address = folderName ? `${folderName}.${file.basename}` : file.basename;
+    try {
+      await navigator.clipboard.writeText(address);
+      new Notice(`已复制文件地址：${address}`);
+    } catch (error) {
+      console.error("[valar-style-enhancement] 复制文件地址失败", error);
+      new Notice("复制文件地址失败，请手动复制");
     }
   }
 
@@ -3405,6 +4034,7 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     }
     try {
       const selection = editor.getSelection();
+      const cursor = editor.getCursor();
       const text = selection || editor.getValue();
       const allQuoted = smIsAllQuoted(text);
       const result = allQuoted ? smMergeQuote(text) : smSmartQuote(text);
@@ -3415,6 +4045,11 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
         let out = result;
         if (endsWithNewline && !out.endsWith("\n")) out += "\n";
         editor.setValue(out);
+        // 整篇替换会把光标丢到文档末尾；这里按新文本长度收拢后放回原来的行列位置。
+        const lines = out.split("\n");
+        const line = Math.min(Math.max(cursor.line, 0), lines.length - 1);
+        const ch = Math.min(Math.max(cursor.ch, 0), lines[line].length);
+        editor.setCursor({ line, ch });
       }
     } catch (error) {
       console.error("[valar-style-enhancement] 引用格式整理失败", error);
@@ -3427,9 +4062,10 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     const counts = new Map();
     for (const file of this.app.vault.getFiles()) {
       const folderPath = file.parent && file.parent.path;
-      if (typeof folderPath === "string" && folderPath && folderPath !== "/") {
-        counts.set(folderPath, (counts.get(folderPath) || 0) + 1);
-      }
+      // 只统计根目录下第一层文件夹内的直接文件：路径不含 "/" 才算顶层文件夹。
+      if (typeof folderPath !== "string" || !folderPath || folderPath === "/") continue;
+      if (folderPath.includes("/")) continue;
+      counts.set(folderPath, (counts.get(folderPath) || 0) + 1);
     }
     return counts;
   }
@@ -3441,16 +4077,6 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
       if (child instanceof TFolder) paths.push(child.path);
     }
     return paths;
-  }
-
-  computeFolderChildCounts() {
-    const counts = new Map();
-    for (const item of this.app.vault.getAllLoadedFiles()) {
-      const parentPath = item.parent && item.parent.path;
-      if (!parentPath || parentPath === "/") continue;
-      counts.set(parentPath, (counts.get(parentPath) || 0) + 1);
-    }
-    return counts;
   }
 
   refreshFolderMetrics() {
@@ -3473,7 +4099,7 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
 
   refreshNavTailMetrics() {
     this.childCountMap = this.settings.childCountEnabled
-      ? this.computeFolderChildCounts()
+      ? this.computeFolderFileCounts()
       : new Map();
     this.applyNavTail();
   }
@@ -3561,9 +4187,10 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
           const folderPath = title.getAttribute("data-path");
           const isTopLevel = !folderPath.includes("/");
           const phenologyShown = phenologyEnabled && isTopLevel;
+          const childCountShown = childCountEnabled && isTopLevel;
           let tail = title.querySelector(":scope > .valar-nav-tail");
 
-          if (!childCountEnabled && !phenologyShown) {
+          if (!childCountShown && !phenologyShown) {
             if (tail) tail.remove();
             continue;
           }
@@ -3575,7 +4202,7 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
           }
 
           let countEl = tail.querySelector(":scope > .valar-child-count");
-          if (childCountEnabled) {
+          if (childCountShown) {
             if (!countEl) {
               countEl = document.createElement("span");
               countEl.className = "valar-child-count";
@@ -3953,28 +4580,14 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     wrapOnEditSetting.settingEl.classList.toggle("valar-setting-faded", wrapSubDisabled);
 
-    this.addSectionHeading("〔C〕文件夹工作区", ["无渲染"]);
-
-    new Setting(containerEl)
-      .setName("启用文件夹工作区")
-      .setDesc("总开关。开启后，用命令面板执行「刷新并保存布局」：以当前打开的笔记为准，删除主区里不属于当前项目文件夹的标签页（保留根目录自由文件），再把清理后的布局保存为同名工作区。建议在「设置 → 快捷键」里绑定。")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(plugin.settings.folderWorkspacesEnabled)
-          .onChange(async (value) => {
-            plugin.settings.folderWorkspacesEnabled = value;
-            await plugin.saveSettings();
-          })
-      );
-
-    this.addSectionHeading("〔D〕标题区块+大纲页面增强", ["无渲染"]);
+    this.addSectionHeading("〔D〕标题区块+大纲页面增强", ["大纲渲染", "命令"]);
 
     const sectionMoverEnabled = plugin.settings.sectionMoverEnabled;
     const sectionSubDisabled = !sectionMoverEnabled;
 
     new Setting(containerEl)
       .setName("启用标题区块+大纲页面增强")
-      .setDesc("总开关。开启后接管官方「笔记重组」，提供七个命令：笔记合并到顶部/尾部、所选内容移动到顶部/尾部、所选内容新建文件、当前章节移动到顶部/尾部。用法：文件列表右键 .md 文件可合并；编辑区选中文字右键可移动或新建文件；大纲页面右键标题可移动当前章节，或直接新建文件（自动截取该标题及其下属内容，文件名取标题并去掉 # 和空格）。新建文件存到当前笔记同级目录并留下链接，原处按「空行距离」留空，新文件首尾也各插入对应数量的空行；「当前章节移动到顶部/尾部」允许选择本笔记自身。关闭后不再拦截官方入口（官方命令需重启 Obsidian 后恢复）。")
+      .setDesc("总开关。开启后接管官方「笔记重组」，提供七个命令：笔记合并到顶部/尾部、所选内容移动到顶部/尾部、所选内容新建文件、当前章节移动到顶部/尾部。用法：文件列表右键 .md 文件可合并；编辑区选中文字右键可移动或新建文件；大纲页面右键标题可移动当前章节、直接新建文件（自动截取该标题及其下属内容，文件名取标题并去掉 # 和空格）、复制标题=文本：整页大纲、复制正文=文本：所在标题+下级、复制正文=图片：所在标题+下级（图片按手机查看宽度排版，超宽表格会挤窄折行而不是裁边）。新建文件存到当前笔记同级目录并留下链接，原处按「空行距离」留空，新文件首尾也各插入对应数量的空行；两种移动命令不留下链接，原处直接留空；「当前章节移动到顶部/尾部」允许选择本笔记自身。关闭后不再拦截官方入口（官方命令需重启 Obsidian 后恢复）。")
       .addToggle((toggle) =>
         toggle
           .setValue(sectionMoverEnabled)
@@ -4000,23 +4613,6 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
           })
       );
     blankLinesSetting.settingEl.classList.toggle("valar-setting-faded", sectionSubDisabled);
-
-    const replacementSetting = new Setting(containerEl)
-      .setName("替代原文的方式")
-      .setDesc("移动后，原位置留什么：链接到目标笔记 / 嵌入目标笔记 / 什么都不留。移动后该链接会被选中，按方向键取消选中，按回车可直接删掉它。")
-      .addDropdown((dropdown) =>
-        dropdown
-          .addOption("link", "链接到目标笔记")
-          .addOption("embed", "嵌入目标笔记")
-          .addOption("none", "无")
-          .setValue(plugin.settings.noteComposerReplacement)
-          .setDisabled(sectionSubDisabled)
-          .onChange(async (value) => {
-            plugin.settings.noteComposerReplacement = value;
-            await plugin.saveSettings();
-          })
-      );
-    replacementSetting.settingEl.classList.toggle("valar-setting-faded", sectionSubDisabled);
 
     const confirmMergeSetting = new Setting(containerEl)
       .setName("合并前确认")
@@ -4046,9 +4642,9 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     hideOfficialSetting.settingEl.classList.toggle("valar-setting-faded", sectionSubDisabled);
 
-    new Setting(containerEl)
+    const outlineLenHintSetting = new Setting(containerEl)
       .setName("大纲块长提示")
-      .setDesc("在大纲页面里，给当前聚焦标题块末尾加白色小点，表示该章节大约占几屏：1 屏内 ▪；2~3 屏 ▪▪；4~5 屏 ▪▪▪；6 屏以上 ▪▪▪▪。屏数 = 本标题下行数 ÷ 40（静态估算，不做动态测量）。")
+      .setDesc("在大纲页面里，给当前聚焦标题块末尾加白色小点，表示该章节大约占几屏：1 屏内 ▪；2~3 屏 ▪▪；4~5 屏 ▪▪▪；6 屏以上 ▪▪▪▪。屏数 = 本标题下渲染行数 ÷ 每屏行数（静态估算，不做动态测量）：表格按渲染出的行计（表头 + 数据行，不含分隔行），其余按源码行计。跟随字数统计的刷新节奏更新，写文时不实时响应；切换章节时圆点立即跟随。")
       .addToggle((toggle) =>
         toggle
           .setValue(plugin.settings.outlineLenHintEnabled)
@@ -4058,6 +4654,29 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
             await plugin.saveSettings();
           })
       );
+    outlineLenHintSetting.settingEl.classList.toggle("valar-setting-faded", sectionSubDisabled);
+
+    const outlineScreenLinesSetting = new Setting(containerEl)
+      .setName("每屏行数")
+      .setDesc("静态估算用：当前章节的行数除以这个值得到屏数。范围 10~200，默认 30。")
+      .addSlider((slider) =>
+        slider
+          .setLimits(10, 200, 5)
+          .setValue(plugin.settings.outlineScreenLines)
+          .setDynamicTooltip()
+          .setDisabled(sectionSubDisabled || !plugin.settings.outlineLenHintEnabled)
+          .onChange(async (value) => {
+            plugin.settings.outlineScreenLines = Math.min(
+              200,
+              Math.max(10, Math.round(value))
+            );
+            await plugin.saveSettings();
+          })
+      );
+    outlineScreenLinesSetting.settingEl.classList.toggle(
+      "valar-setting-faded",
+      sectionSubDisabled || !plugin.settings.outlineLenHintEnabled
+    );
 
     this.addSectionHeading("〔E〕派生状态+文件列表增强", ["整块颜色", "底部标签"]);
 
@@ -4128,8 +4747,8 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
     folderMSetting.settingEl.classList.toggle("valar-setting-faded", folderSubDisabled);
 
     new Setting(containerEl)
-      .setName("显示下一层对象数量")
-      .setDesc("在每个文件夹名右侧显示它「下一层」的直接子项数量（文件 + 文件夹，只算一层，不递归）。关闭则不再显示数字。")
+      .setName("显示直接文件数量")
+      .setDesc("在每个根目录下第一层文件夹名右侧显示它的直接文件数量（只算文件，不含文件夹，只算一层，不递归）。关闭则不再显示数字。")
       .addToggle((toggle) =>
         toggle
           .setValue(plugin.settings.childCountEnabled)
@@ -4140,11 +4759,11 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
           })
       );
 
-    this.addSectionHeading("〔F〕局部分享", ["无渲染"]);
+    this.addSectionHeading("〔F〕局部分享", ["复制"]);
 
-    new Setting(containerEl)
+    const shareSetting = new Setting(containerEl)
       .setName("启用局部分享")
-      .setDesc("总开关。开启后：编辑区空白处右键 →「复制本页大纲」；光标在表格里右键 →「复制表格为图片」。")
+      .setDesc("总开关。开启后：光标在表格里右键 →「复制表格为图片」。本功能依赖 D，D 关闭时整体停用。大纲页面的复制命令（复制标题=文本：整页大纲 / 复制正文=文本：所在标题+下级 / 复制正文=图片：所在标题+下级）在 D 的大纲右键菜单里。")
       .addToggle((toggle) =>
         toggle
           .setValue(plugin.settings.shareEnabled)
@@ -4153,6 +4772,22 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
             await plugin.saveSettings();
           })
       );
+    shareSetting.settingEl.classList.toggle("valar-setting-faded", sectionSubDisabled);
+
+    const imageWidthSetting = new Setting(containerEl)
+      .setName("正文图片宽度")
+      .setDesc("「复制正文=图片」生成的图片宽度（像素），默认 380 为手机查看宽度。图片高度受限，生成结果最大 10MB，超过会取消复制。")
+      .addSlider((slider) =>
+        slider
+          .setLimits(200, 1200, 10)
+          .setValue(plugin.settings.copyImageWidth)
+          .setDynamicTooltip()
+          .onChange(async (value) => {
+            plugin.settings.copyImageWidth = value;
+            await plugin.saveSettings();
+          })
+      );
+    imageWidthSetting.settingEl.classList.toggle("valar-setting-faded", sectionSubDisabled);
 
     this.addSectionHeading("〔G〕JD编号检查", ["整块虚线"]);
 
@@ -4363,11 +4998,11 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
           })
       );
 
-    this.addSectionHeading("〔K〕引用格式整理", ["引用符号"]);
+    this.addSectionHeading("〔K〕引用格式整理", ["引用符号", "折叠块"]);
 
     new Setting(containerEl)
       .setName("启用引用格式整理")
-      .setDesc("命令「引用整理」会自动判断：未全部引用时，整理成单行并补上 >；已全部引用时，合并成一行 >，但保留结尾的空引用行。空行忽略，未选中时处理整篇文档。")
+      .setDesc("总开关。命令与正文右键「引用整理」会自动判断：未全部引用时，整理成单行并补上 >；已全部引用时，合并成一行 >，但保留结尾的空引用行。空行忽略，未选中时处理整篇文档。另外启用「折叠块」渲染样式：从外部复制来的文本用 clip 代码块包裹（```clip），阅读/实时预览里会被强制折叠成约四行高的块——块内第一个非空行作为标题，其后最多 3 个非空行作为内容预览；实时预览里可拖动块改变位置；全文只有切到源码模式才可见、可编辑。")
       .addToggle((toggle) =>
         toggle
           .setValue(plugin.settings.quoteFormatEnabled)
@@ -4377,18 +5012,5 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
           })
       );
 
-    this.addSectionHeading("〔L〕列表与引用增强", ["黏连引用"]);
-
-    new Setting(containerEl)
-      .setName("列表与引用交替编辑增强")
-      .setDesc("总开关。把「- > 内容」「1. > 内容」这类黏连写法识别为带单行引用样式的列表项：编辑视图里补出引用左边框，> 淡化为格式符、内容按引用色渲染（文档本身不改写）。")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(plugin.settings.listQuoteEnterEnabled)
-          .onChange(async (value) => {
-            plugin.settings.listQuoteEnterEnabled = value;
-            await plugin.saveSettings();
-          })
-      );
   }
 }

@@ -47,6 +47,20 @@ body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] {
     var(--interactive-accent) 45%,
     transparent
   );
+  /* 大纲一级标题色：沿用正文标题的紫色，暗色下提亮、亮色下加深，让它更显眼 */
+  --valar-outline-h1-color: color-mix(
+    in srgb,
+    var(--heading-h1-color) 70%,
+    #000000 30%
+  );
+}
+
+body.theme-dark.valar-outline-enhance .workspace-leaf-content[data-type="outline"] {
+  --valar-outline-h1-color: color-mix(
+    in srgb,
+    var(--heading-h1-color) 82%,
+    #ffffff 18%
+  );
 }
 
 body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .tree-item-self.is-active {
@@ -61,7 +75,7 @@ body.theme-light.valar-outline-enhance .workspace-leaf-content[data-type="outlin
 }
 
 body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .tree-item[data-heading-level="1"] > .tree-item-self .tree-item-inner {
-  color: var(--h1-color);
+  color: var(--valar-outline-h1-color);
 }
 
 body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .tree-item[data-heading-level="2"] > .tree-item-self .tree-item-inner {
@@ -109,33 +123,6 @@ body.theme-light.valar-outline-enhance .workspace-leaf-content[data-type="outlin
 body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .valar-outline-marker {
   margin-right: 4px;
   flex: none;
-}
-
-/* L：列表与引用增强（仅黏连引用 - > 的渲染） */
-body.valar-list-enhance .markdown-rendered li > blockquote {
-  margin-inline-start: 0;
-  margin-block: var(--p-spacing);
-}
-
-body.valar-list-enhance .cm-s-obsidian .HyperMD-quote .cm-indent:before {
-  display: none;
-}
-
-/* 列表内黏连引用：引用标记处的自包含竖线 */
-body.valar-list-enhance .cm-s-obsidian .valar-inline-quote-border {
-  display: inline-block;
-  position: relative;
-  width: 0;
-}
-
-body.valar-list-enhance .cm-s-obsidian .valar-inline-quote-border::before {
-  content: "";
-  position: absolute;
-  top: -0.2em;
-  bottom: -0.2em;
-  left: 0;
-  border-inline-start: var(--blockquote-border-thickness) solid var(--blockquote-border-color);
-  pointer-events: none;
 }
 
 /* 文件列表渲染：仅最外层文件夹的凹凸感，由注入的 data-path 规则应用 */
@@ -247,5 +234,77 @@ body.theme-light {
   border: 1px solid var(--background-modifier-border);
   border-radius: 999px;
   white-space: nowrap;
+}
+
+/* K：引用格式整理 —— 折叠块（clip 代码块）渲染样式（自局部分享迁入） */
+/* 阅读视图后备：postProcessor 失效时，按文本顺序截取前 4 行（标题 + 3 行预览） */
+body.valar-clip-enhance .markdown-rendered code.language-clip {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-height: calc(var(--line-height-normal) * 4em + 12px);
+}
+
+body.valar-clip-enhance .markdown-rendered .code-block:has(code.language-clip) .code-block-language {
+  display: none;
+}
+
+/* 折叠块本体：标题行 + 最多 3 行内容预览，约 4 行高；实时预览可拖动改变位置 */
+body.valar-clip-enhance .valar-clip-widget {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: calc(var(--line-height-normal) * 4em);
+  padding: 3px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  cursor: grab;
+  user-select: none;
+}
+
+body.valar-clip-enhance .valar-clip-widget .valar-clip-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: calc(var(--line-height-normal) * 1em);
+}
+
+body.valar-clip-enhance .valar-clip-widget .valar-clip-preview {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+body.valar-clip-enhance .valar-clip-widget:active {
+  cursor: grabbing;
+}
+
+body.valar-clip-enhance .valar-clip-widget .valar-clip-grip {
+  color: var(--text-faint);
+  letter-spacing: 0;
+  flex: none;
+}
+
+body.valar-clip-enhance .valar-clip-widget .valar-clip-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+body.valar-clip-enhance .valar-clip-widget .valar-clip-preview-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 0.92em;
+  min-height: calc(var(--line-height-normal) * 1em);
 }
 
