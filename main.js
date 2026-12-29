@@ -116,8 +116,11 @@
  * 〔I〕标签页统一
  *   功能：接管文件列表/搜索/反链面板条目与 [[链接]] 的左键/中键点击（A/B 打开习惯）；
  *         标签页固定宽度、可多行排列；JD 编号通过的文件自动排前部且文字呈暖白；
- *         容量满时禁用新建标签按钮。
- *   实现：handleTabUnificationClick → openFileNew / openFileReuse（容量 = 最大行数 × 每行可放个数）；
+ *         容量满时禁用新建标签按钮；
+ *         标签页去重：要打开的文件已经有标签页时，直接聚焦原有标签页而不是新开。
+ *   实现：handleTabUnificationClick → openTabByMode → focusExistingTab（去重只在打开动作
+ *         入口检查一次，全库遍历打开中的标签页，无任何定时刷新）→ openFileNew / openFileReuse
+ *         （容量 = 最大行数 × 每行可放个数）；
  *         buildTabUnificationStyle（动态 CSS，TAB_UNIFICATION_STYLE_ID）+ markRowLastTabs（行末标签伸展填满）；
  *         applyTabAutoSort / reorderTabGroup（JD 排序，需 G 同步开启）；updateTabBarState。
  *   样式：styles.css 中 .valar-tab-sorted 文字色。
@@ -1951,7 +1954,24 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     }
   }
 
-  openTabByMode(button, file) {
+  /**
+   * 标签页去重：全库范围内已有该文件的标签页时，直接聚焦原有标签页。
+   * 检查点放在打开动作的入口（用户点击一次只跑一次），不做任何定时刷新。
+   */
+  async focusExistingTab(file) {
+    if (!(file instanceof TFile)) return false;
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const view = leaf.view;
+      if (view && view.file && view.file.path === file.path) {
+        await this.app.workspace.setActiveLeaf(leaf, { focus: true });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async openTabByMode(button, file) {
+    if (await this.focusExistingTab(file)) return;
     const mode = this.settings.tabUnificationMode;
     const isNew = button === 0 ? mode === "B" : mode === "A";
     return isNew ? this.openFileNew(file) : this.openFileReuse(file);
@@ -5930,7 +5950,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("启用标签页统一")
-      .setDesc("总开关。开启后接管文件列表、搜索页、反链/出链等面板的文件条目，以及笔记内 [[链接]] 和 markdown 内部链接的左键/中键点击（按下方 A/B 状态决定习惯），并把标签页统一为固定宽度、可多行排列，支持按 JD 编号自动排序（见下方开关）。")
+      .setDesc("总开关。开启后接管文件列表、搜索页、反链/出链等面板的文件条目，以及笔记内 [[链接]] 和 markdown 内部链接的左键/中键点击（按下方 A/B 状态决定习惯），并把标签页统一为固定宽度、可多行排列，支持按 JD 编号自动排序（见下方开关）。打开的文件如果已经有标签页，会直接聚焦原有标签页而不是新开一个（去重只在打开动作时检查一次，不做后台刷新）。")
       .addToggle((toggle) =>
         toggle
           .setValue(tabUnificationEnabled)
