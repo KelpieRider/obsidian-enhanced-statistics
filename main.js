@@ -52,6 +52,8 @@
  *         复制正文=图片：所在标题+下级（继承当前主题配色与字体，宽度默认 380 可调，
  *         超宽表格挤窄并折行、不裁边；高度受限，生成结果最大 10MB）；
  *         「复制文件地址=文本」同在大纲右键的复制组，但归 F（见 F 条目）；
+ *         大纲中的折叠块条目另有专属右键菜单（复制正文=文本：折叠块、复制文件地址、
+ *         展开：折叠块/折叠：折叠块），折叠块本身归 K（见 K 条目）；
  *         大纲页视觉：标题按 1~6 级着色、当前聚焦标题高亮 + 左侧白条、子树缩进线 accent 色；
  *         「大纲块长提示」在聚焦标题尾部加 ▪ 圆点估算屏数。
  *   实现：sm* 文本工具（smFindSection / smComputeCodeMask 等）+ NotePickerModal；
@@ -65,6 +67,8 @@
  *         rewriteLinksTo / rewriteLinkText（合并时改写指向源笔记的链接）；
  *         refreshOutlineViews：移动/合并完成后 150ms 补一次大纲刷新（reload + 着色/圆点），
  *         之后交给 Obsidian 自然刷新，不做高频重复刷新；
+ *         行数圆点（块长提示）只在切换大纲聚焦、移动/合并命令后重算，
+ *         不随字数定时刷新重绘，避免大文件周期性卡顿；
  *         onOutlineContextMenu + stampOutlineHeadingLevels（data-heading-level）+
  *         refreshOutlineLenHint / applyOutlineLenHint（.valar-outline-len）；
  *         runOutlineHeadingDelete / runDeleteHeading（大纲右键删除整节，setSelection+replaceSelection 实现可撤销）；
@@ -131,17 +135,51 @@
  * 〔K〕引用格式整理
  *   功能：命令与正文右键菜单「引用整理」：未全部引用时整理成单行 > 并补引用；
  *         已全部引用时合并成一行 >，保留结尾空引用行。
- *         折叠块渲染样式（自 F 迁入）：从外部复制来的文本用 clip 代码块包裹（```clip），
- *         阅读/实时预览里强制折叠成约四行高的块：块内首个非空行为标题、
- *         其后最多 3 个非空行做内容预览；实时预览可拖动块改变位置；源码模式可见全文。
- *         纯静态渲染，仅在文档变化时重建，无高频刷新。
- *   实现：formatQuote → smIsAllQuoted / smSmartQuote / smMergeQuote（纯函数）。
+ *         命令与正文右键菜单「粘贴=文本：折叠块」：把剪贴板里的纯文本包成 clip 代码块
+ *         插到光标处（剪贴板为空时提示），走编辑器事务、Ctrl+Z 可撤销。
+ *         折叠块（自 F 迁入，独立开关 clipBlockEnabled，依赖 F 局部分享，F 关闭时停用变淡）：
+ *         从外部复制来的文本用 clip 代码块包裹（```clip），
+ *         实时预览里「头部 + 隐藏部」渲染：头部（标题 + 最多 3 行预览）是真实文档文本，
+ *         可直接编辑；超过 4 行的内容折进「隐藏 n 行」折叠条；
+ *         折叠块处于锁定状态：常规编辑只作用于暴露的头部，不会自动展开；
+ *         只有大纲右键「展开：折叠块」（或阅读视图点击块）才解锁，
+ *         展开后失去 clip 特性、按普通代码块全文显示，「折叠：折叠块」再锁回；
+ *         阅读视图仍显示整体折叠块；源码模式可见全文。
+ *         样式：白底 + 细灰缓冲边，标题行加粗、下方一条分隔线，预览行浅色；
+ *         围栏行用零高占位吃掉（block: true 无行盒空隙）；大纲条目图标为折纸三角。
+ *         纯静态渲染；编辑后增量重建：只重扫变化行附近的行区间，其余块直接复用（坐标平移），
+ *         不再全文档扫描，大文档上粘贴折叠块不会卡顿。
+ *         折叠块会作为独立顶级条目显示在大纲页面：块状样式、不缩进、不被标题框住也不下容标题，
+ *         按位置插在「其后第一个标题」之前（嵌套标题则取其顶级祖先之前），点击条目跳到编辑器对应行。
+ *         拖动重组只在大纲页面进行：拖动折叠块条目放到标题条目或另一折叠块条目上，
+ *         整块源码移到目标行之前（可撤销），移动后只刷新大纲条目、不重绘行数圆点。
+ *         大纲右键对折叠块条目显示专属菜单：「复制正文=文本：折叠块」（含围栏的完整源码）、
+ *         「复制文件地址=文本」、多态命令「展开：折叠块 / 折叠：折叠块」；
+ *         展开状态按 文件+标题 记忆（同名标题会同开同关），展开的块在实时预览/阅读视图里
+ *         恢复成普通代码块全文显示。
+ *   实现：formatQuote → smIsAllQuoted / smSmartQuote / smMergeQuote（纯函数）；
+ *         pasteClipboardAsClipBlock（读剪贴板文本并包成 ```clip 块后 replaceRange 插入）。
  *         入口注册：addCommand（format-quote）＋ editor-menu 事件（quoteFormatEnabled 时显示右键项）。
  *         未选中时整篇替换会重置光标，formatQuote 里已做「保存并恢复原光标位置」处理。
- *         折叠块：updateClipEnhanceClass 按 quoteFormatEnabled 给 body 挂 .valar-clip-enhance；
- *         实时预览 ClipBlockWidget + ViewPlugin（buildClipDecorations 替换 ```clip 块，handleClipDrop 拖放移动）；
- *         阅读视图 registerMarkdownPostProcessor 渲染时替换成同样的静态显示（styles.css 的折叠块区块）。
- *   设置键：quoteFormatEnabled。
+ *         折叠块：isClipBlockEnabled（clipBlockEnabled && shareEnabled && D 总开关）；
+ *         updateClipEnhanceClass 按它给 body 挂 .valar-clip-enhance；
+ *         实时预览 StateField（跨行替换装饰必须由 StateField 提供；
+ *         scanClipBlocks / buildClipBlockEntries / clipScanSpan / mergeClipScanSpans；
+ *         正文中不可拖动；
+ *         头部行的白底边框样式由独立 ViewPlugin 直接维护行 DOM 的 class
+ *         （Obsidian 的 CodeMirror 对 line 装饰与代码块行的组合存在布局崩溃缺陷，故不用 line 装饰）；
+ *         编辑时旧装饰整体 map 平移复用（widget 相等只比较标题与预览，坐标平移不重建 DOM），
+ *         只重建变化区域并按位置排序，避免回车等编辑导致装饰集乱序抛错）；
+ *         阅读视图 registerMarkdownPostProcessor 渲染时替换成同样的静态显示（styles.css 的折叠块区块）；
+ *         大纲条目：getClipBlocksForFile（mtime 缓存 + scanClipBlocksFromText）→ syncClipOutlineItems
+ *         （observer 防循环，插入/移除/排序，data-clip-line 与 data-expanded 戳记）→
+ *         getOutlineTreeContainer 定位树根容器（新版 Obsidian 大纲树根是无 class 的 childrenEl，
+ *         优先读视图实例 tree.rootEl.childrenEl，失败时退回 DOM 查找）；
+ *         buildClipOutlineItemDom（点击 openEditorAtHeading 跳转；条目 draggable，
+ *         tree 上的 dragover/drop 委托 → moveClipBlockInFile 按目标行重组，可撤销）；
+ *         展开状态：expandedClips（Set）+ isClipExpandedByPath / toggleClipExpanded（切换后
+ *         clipStyleVersion++ 触发各编辑器重建）；copyClipBlockText（复制含围栏的完整块）。
+ *   设置键：quoteFormatEnabled、clipBlockEnabled（依赖 F 的 shareEnabled，F 关闭时设置变淡）。
  *
  * 【维护约定】
  * - 新增设置键三件套：DEFAULT_SETTINGS 加默认值 → normaliseSettings 加规范化 → 设置页 addSetting 加控件；
@@ -149,9 +187,9 @@
  * - 已知遗留：data.json 里存有 jdCheckDepth，代码中没有使用，后续勿再引用。
  * - 版本号在 manifest.json 的 version 字段维护。
  */
-const { MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, FuzzySuggestModal, Menu, setIcon, editorLivePreviewField } = require("obsidian");
-const { Decoration, ViewPlugin, WidgetType } = require("@codemirror/view");
-const { RangeSetBuilder } = require("@codemirror/state");
+const { MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, FuzzySuggestModal, Menu, setIcon, editorInfoField, editorLivePreviewField } = require("obsidian");
+const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/view");
+const { RangeSet, RangeSetBuilder, StateField } = require("@codemirror/state");
 
 const DEFAULT_SETTINGS = {
   statisticsEnabled: true,
@@ -188,6 +226,7 @@ const DEFAULT_SETTINGS = {
   statusUnderlineEnabled: false,
   modeSwitcherEnabled: true,
   quoteFormatEnabled: true,
+  clipBlockEnabled: true,
   copyImageWidth: 380,
 };
 
@@ -651,23 +690,19 @@ class NotePickerModal extends FuzzySuggestModal {
 
 // ===== 引用格式整理：clip 折叠块（代码块包裹，实时预览里替换为只读标题块） =====
 
-/** 构建折叠块的 DOM：标题 + 最多 3 行内容预览。decorate 用于附加拖拽等行为。 */
-function buildClipBlockDom(title, previewLines, decorate) {
+/** 构建折叠块的 DOM：标题 + 最多 3 行内容预览；onToggle 给阅读视图用（点击展开/折叠）。 */
+function buildClipBlockDom(title, previewLines, onToggle) {
   const el = document.createElement("span");
   el.className = "valar-clip-widget";
 
   const head = document.createElement("span");
   head.className = "valar-clip-head";
 
-  const grip = document.createElement("span");
-  grip.className = "valar-clip-grip";
-  grip.textContent = "⠿";
-
   const titleEl = document.createElement("span");
   titleEl.className = "valar-clip-title";
   titleEl.textContent = title || "clip";
 
-  head.append(grip, titleEl);
+  head.append(titleEl);
   el.append(head);
 
   const preview = document.createElement("span");
@@ -680,136 +715,323 @@ function buildClipBlockDom(title, previewLines, decorate) {
   }
   el.append(preview);
 
-  if (typeof decorate === "function") decorate(el);
-  return el;
-}
-
-/**
- * clip 代码块的只读替换件：块内第一个非空行是标题，其后最多 3 个非空行做内容预览，
- * 不可编辑，可拖动改变位置。底层文档仍是 ```clip 纯文本，切到源码模式可见全文。
- */
-class ClipBlockWidget extends WidgetType {
-  constructor(plugin, title, previewLines, from, to) {
-    super();
-    this.plugin = plugin;
-    this.title = title;
-    this.previewLines = previewLines;
-    this.from = from;
-    this.to = to;
-  }
-
-  toDOM() {
-    return buildClipBlockDom(this.title, this.previewLines, (el) => {
-      el.draggable = true;
-      el.setAttribute("title", "拖动可移动整个折叠块");
-      el.addEventListener("dragstart", (event) => {
-        if (!event.dataTransfer) return;
-        event.dataTransfer.setData("text/plain", this.title || "clip");
-        event.dataTransfer.effectAllowed = "move";
-        this.plugin.dragClip = { from: this.from, to: this.to };
-      });
+  if (typeof onToggle === "function") {
+    el.style.cursor = "pointer";
+    el.setAttribute("title", "点击展开或折叠全文");
+    el.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      onToggle();
     });
   }
 
+  return el;
+}
+
+/** 隐藏部的折叠条：显示被折起的行数，点击可临时展开查看/编辑。 */
+class ClipHiddenWidget extends WidgetType {
+  constructor(hiddenLines) {
+    super();
+    this.hiddenLines = hiddenLines;
+  }
+
+  toDOM() {
+    const el = document.createElement("span");
+    el.className = "valar-clip-hidden-widget";
+    const icon = document.createElement("span");
+    icon.className = "valar-clip-hidden-icon";
+    icon.innerHTML =
+      '<svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">' +
+      '<path d="M2.5 3.5 L13.5 3.5 L8 10.5 Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>' +
+      '<path d="M8 3.5 L8 10.5" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>' +
+      "</svg>";
+    const label = document.createElement("span");
+    label.className = "valar-clip-hidden-label";
+    label.textContent = `隐藏 ${this.hiddenLines} 行`;
+    el.append(icon, label);
+    return el;
+  }
+
   eq(other) {
-    return (
-      other instanceof ClipBlockWidget &&
-      other.title === this.title &&
-      String(other.previewLines) === String(this.previewLines) &&
-      other.from === this.from &&
-      other.to === this.to
-    );
+    return other instanceof ClipHiddenWidget &&
+      other.hiddenLines === this.hiddenLines;
   }
 }
 
-/** 扫描文档里所有 ```clip 代码块，生成替换装饰。块内第一行是标题。 */
-function buildClipDecorations(plugin, view) {
-  if (!plugin.settings.quoteFormatEnabled) return RangeSet.empty;
-  // 只在实时预览里替换成标题块；源码模式保留全文可见。
-  if (!view.state.field(editorLivePreviewField, false)) return RangeSet.empty;
-  const builder = new RangeSetBuilder();
-  const doc = view.state.doc;
-  const totalLines = doc.lines;
+/**
+ * 为一批折叠块生成装饰条目（按 from 升序，由调用方排序兜底）：
+ * - 打开/闭合围栏行：mark 装饰把围栏文本透明化；
+ * - 内容行：前 4 行（标题 + 3 行预览）显示为可编辑的文档文本；
+ *   折叠块处于锁定状态，常规编辑只作用于暴露的部分，不会自动展开；
+ * - 超过 4 行的部分：始终替换成「隐藏 n 行」折叠条；
+ * - expanded（大纲右键展开）的块不生成任何装饰，完全按原文显示。
+ */
+function buildClipBlockEntries(plugin, doc, blocks, filePath) {
+  const entries = [];
+  const HEAD_LINES = 4;
+  for (const block of blocks) {
+    if (plugin.isClipExpandedByPath(filePath || "", block.title)) continue;
+    const openLine = doc.lineAt(block.openFrom);
+    const closeLine = doc.lineAt(block.closeTo);
+    const openNum = openLine.number;
+    const closeNum = closeLine.number;
 
-  let i = 1;
-  while (i <= totalLines) {
+    // 打开围栏行：诊断模式 B——用 mark 装饰隐藏文本（无 widget）。
+    entries.push({
+      from: openLine.from,
+      to: openLine.to,
+      value: Decoration.mark({ class: "valar-clip-fence-text" })
+    });
+
+    const contentFirst = openNum + 1;
+    const contentLast = closeNum - 1;
+    const visibleLast = Math.min(contentLast, openNum + HEAD_LINES);
+    for (let lineNum = contentFirst; lineNum <= visibleLast; lineNum += 1) {
+      const line = doc.line(lineNum);
+      if (lineNum === contentFirst) {
+        // 标题行下划线
+        entries.push({
+          from: line.from,
+          to: line.to,
+          value: Decoration.mark({ class: "valar-clip-underline" })
+        });
+      }
+    }
+
+    const contentCount = Math.max(0, contentLast - contentFirst + 1);
+    if (contentCount > HEAD_LINES) {
+      // 隐藏部：第 5 个内容行起到闭合围栏行（含行尾换行），替换成折叠条
+      const hiddenFromLine = doc.line(openNum + 1 + HEAD_LINES);
+      const hiddenCount = closeNum - hiddenFromLine.number;
+      entries.push({
+        from: hiddenFromLine.from,
+        to: Math.min(closeLine.from + closeLine.length + 1, doc.length),
+        value: Decoration.replace({
+          block: true,
+          widget: new ClipHiddenWidget(hiddenCount)
+        })
+      });
+    } else {
+      // 内容不超过 4 行：闭合围栏行文本隐藏
+      entries.push({
+        from: closeLine.from,
+        to: closeLine.to,
+        value: Decoration.mark({ class: "valar-clip-fence-text" })
+      });
+    }
+  }
+  return entries;
+}
+
+/**
+ * 在 [fromLine, toLine] 行区间内扫描 ```clip 代码块。
+ * 块内第一个非空行是标题，其后最多 3 个非空行做内容预览；区间内找不到闭合围栏就跳过该行。
+ */
+function scanClipBlocks(doc, fromLine, toLine) {
+  const blocks = [];
+  const start = Math.max(1, fromLine);
+  const end = Math.min(toLine, doc.lines);
+  let i = start;
+  while (i <= end) {
     const openLine = doc.line(i);
     if (!/^\s*```\s*clip\b.*$/.test(openLine.text)) {
       i += 1;
       continue;
     }
 
-    let closeLine = null;
+    let close = null;
     let j = i + 1;
-    while (j <= totalLines) {
+    while (j <= end) {
       if (/^\s*```\s*$/.test(doc.line(j).text)) {
-        closeLine = doc.line(j);
+        close = doc.line(j);
         break;
       }
       j += 1;
     }
-    if (!closeLine) break;
+    if (!close) {
+      i += 1;
+      continue;
+    }
 
     const bodyLines = [];
-    for (let k = i + 1; k <= j - 1; k += 1) {
+    for (let k = i + 1; k < j; k += 1) {
       bodyLines.push(doc.line(k).text);
     }
     const nonEmpty = bodyLines
       .map((line) => line.trimEnd())
       .filter((line) => line.trim() !== "");
-    const title = nonEmpty[0] || "clip";
-    const previewLines = nonEmpty.slice(1, 4);
-
-    builder.add(
-      openLine.from,
-      closeLine.to,
-      Decoration.replace({
-        widget: new ClipBlockWidget(
-          plugin,
-          title,
-          previewLines,
-          openLine.from,
-          closeLine.to
-        )
-      })
-    );
+    blocks.push({
+      openFrom: openLine.from,
+      closeTo: close.to,
+      title: nonEmpty[0] || "clip",
+      previewLines: nonEmpty.slice(1, 4)
+    });
     i = j + 1;
   }
-  return builder.finish();
+  return blocks;
 }
 
-/** 在拖放目标处移动整个 clip 块（单事务，可撤销）。 */
-function handleClipDrop(plugin, event, view) {
-  const info = plugin.dragClip;
-  plugin.dragClip = null;
-  if (!info) return false;
+/** 用纯文本（按行拆分）扫描 ```clip 块，返回 0 起行号的块列表，供大纲页面使用。 */
+function scanClipBlocksFromText(text) {
+  const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+  const blocks = [];
+  let i = 0;
+  while (i < lines.length) {
+    if (!/^\s*```\s*clip\b.*$/.test(lines[i])) {
+      i += 1;
+      continue;
+    }
+    let close = -1;
+    for (let j = i + 1; j < lines.length; j += 1) {
+      if (/^\s*```\s*$/.test(lines[j])) {
+        close = j;
+        break;
+      }
+    }
+    if (close < 0) {
+      i += 1;
+      continue;
+    }
+    const bodyLines = lines.slice(i + 1, close);
+    const nonEmpty = bodyLines
+      .map((line) => line.trimEnd())
+      .filter((line) => line.trim() !== "");
+    blocks.push({
+      openLine: i,
+      closeLine: close,
+      title: nonEmpty[0] || "clip",
+      previewLines: nonEmpty.slice(1, 4)
+    });
+    i = close + 1;
+  }
+  return blocks;
+}
 
-  const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-  if (pos == null) return false;
-  if (pos >= info.from && pos <= info.to) return true;
+/**
+ * 大纲页面里的折叠块条目：独立顶级、块状样式，点击跳到编辑器对应行；
+ * 可拖动（拖动重组只在这里进行，正文中的折叠块不可拖）。
+ */
+function buildClipOutlineItemDom(plugin, block, file) {
+  const item = document.createElement("div");
+  item.className = "tree-item valar-clip-outline-item";
+  item.setAttribute("data-clip-line", String(block.openLine));
+  item.setAttribute("data-clip-close-line", String(block.closeLine));
+  item.setAttribute("data-clip-title", block.title || "clip");
 
-  event.preventDefault();
-  const doc = view.state.doc;
-  const blockText = doc.sliceString(info.from, info.to);
-  let delTo = info.to;
-  if (delTo < doc.length && doc.sliceString(delTo, delTo + 1) === "\n") delTo += 1;
+  const self = document.createElement("div");
+  self.className = "tree-item-self is-clickable";
+  const icon = document.createElement("span");
+  icon.className = "valar-clip-outline-icon";
+  icon.innerHTML =
+    '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">' +
+    '<path d="M2.5 3.5 L13.5 3.5 L8 10.5 Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>' +
+    '<path d="M8 3.5 L8 10.5" stroke="currentColor" stroke-width="1.1" stroke-linecap="round"/>' +
+    "</svg>";
+  const inner = document.createElement("div");
+  inner.className = "tree-item-inner";
+  inner.textContent = block.title || "clip";
+  self.append(icon, inner);
+  item.append(self);
 
-  const targetPos = doc.lineAt(Math.min(pos, doc.length)).from;
-  view.dispatch({
-    changes: [
-      { from: info.from, to: delTo, insert: "" },
-      { from: targetPos, insert: `${blockText}\n` }
-    ],
-    selection: { anchor: targetPos },
-    userEvent: "input.clip-move"
+  item.draggable = true;
+  self.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    plugin.openEditorAtHeading(file, Math.max(0, block.openLine));
   });
-  return true;
+  item.addEventListener("dragstart", (event) => {
+    if (!event.dataTransfer) return;
+    event.dataTransfer.setData("text/plain", block.title || "clip");
+    event.dataTransfer.effectAllowed = "move";
+    plugin.dragClipOutline = {
+      file,
+      openLine: block.openLine,
+      closeLine: block.closeLine
+    };
+  });
+  item.addEventListener("dragend", () => {
+    plugin.dragClipOutline = null;
+    const outlineEl = item.closest(
+      '.workspace-leaf-content[data-type="outline"]'
+    );
+    if (outlineEl) {
+      outlineEl
+        .querySelectorAll(".valar-clip-drop-target")
+        .forEach((node) => node.classList.remove("valar-clip-drop-target"));
+    }
+  });
+  return item;
+}
+
+/** 文档位置区间转成「整行 + 向外扩一行」的扫描行区间。 */
+function clipScanSpan(doc, from, to) {
+  const clamp = (pos) => Math.max(0, Math.min(pos, doc.length));
+  const startPos = clamp(from);
+  const endPos = clamp(Math.max(from, to));
+  const startLine = doc.lineAt(startPos).number;
+  const endLine = doc.lineAt(endPos).number;
+  return {
+    fromLine: Math.max(1, startLine - 1),
+    toLine: Math.min(doc.lines, endLine + 1)
+  };
+}
+
+/** 合并重叠或相邻的行区间，避免同一区域被扫两遍。 */
+function mergeClipScanSpans(spans) {
+  if (!spans || spans.length === 0) return [];
+  const sorted = spans
+    .slice()
+    .sort((a, b) => a.fromLine - b.fromLine || a.toLine - b.toLine);
+  const merged = [];
+  let current = { ...sorted[0] };
+  for (let index = 1; index < sorted.length; index += 1) {
+    const next = sorted[index];
+    if (next.fromLine <= current.toLine + 1) {
+      current.toLine = Math.max(current.toLine, next.toLine);
+    } else {
+      merged.push(current);
+      current = { ...next };
+    }
+  }
+  merged.push(current);
+  return merged;
 }
 
 module.exports = class ValarStyleEnhancementPlugin extends Plugin {
   async onload() {
     this.settings = { ...DEFAULT_SETTINGS, ...(await this.loadData() || {}) };
     this.normaliseSettings();
+    this.debugLog = [];
+    const writeDebugLog = async () => {
+      try {
+        if (this.debugLog.length === 0) return;
+        const lines = this.debugLog.splice(0, this.debugLog.length);
+        const stamp = new Date().toISOString();
+        await this.app.vault.adapter.append(
+          ".obsidian/plugins/valar-style-enhancement/error.log",
+          lines.map((line) => `${stamp} ${line}\n`).join("")
+        );
+      } catch (error) {
+        /* 日志写入失败不影响插件 */
+      }
+    };
+    const captureError = (label, error) => {
+      this.debugLog.push(
+        `[${label}] ${error && error.stack ? error.stack : String(error)}`
+      );
+      void writeDebugLog();
+    };
+    this.captureError = captureError;
+    try {
+      window.addEventListener("error", (event) => {
+        captureError("window.onerror", event.error || event.message);
+      });
+      window.addEventListener("unhandledrejection", (event) => {
+        captureError("unhandledrejection", event.reason);
+      });
+    } catch (error) {
+      /* 忽略 */
+    }
     // 启动时一次性预热全库索引与文件状态，避免后续渲染时按需加载造成卡顿
     const preloadFiles = this.app.vault.getFiles();
     for (const file of preloadFiles) {
@@ -911,17 +1133,32 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       editorCallback: (editor) => this.formatQuote(editor),
     });
 
+    this.addCommand({
+      id: "paste-clipboard-as-clip",
+      name: "粘贴=文本：折叠块",
+      editorCallback: (editor) => this.pasteClipboardAsClipBlock(editor),
+    });
+
     // 引用格式整理：正文右键快捷入口（与命令面板的「引用整理」一致）。
     this.registerEvent(
       this.app.workspace.on("editor-menu", (menu, editor, view) => {
-        if (!this.settings.quoteFormatEnabled) return;
         if (!(view instanceof MarkdownView)) return;
-        menu.addItem((item) =>
-          item
-            .setTitle("引用整理")
-            .setIcon("quote")
-            .onClick(() => this.formatQuote(editor))
-        );
+        if (this.settings.quoteFormatEnabled) {
+          menu.addItem((item) =>
+            item
+              .setTitle("引用整理")
+              .setIcon("quote")
+              .onClick(() => this.formatQuote(editor))
+          );
+        }
+        if (this.isClipBlockEnabled()) {
+          menu.addItem((item) =>
+            item
+              .setTitle("粘贴=文本：折叠块")
+              .setIcon("clipboard-paste")
+              .onClick(() => this.pasteClipboardAsClipBlock(editor))
+          );
+        }
       })
     );
 
@@ -967,7 +1204,7 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     );
 
     this.outlineStampObserver = new MutationObserver(() => {
-      if (this.applyingOutlineLenHint) return;
+      if (this.applyingOutlineLenHint || this.applyingClipOutline) return;
       this.scheduleOutlineStamp();
       this.applyOutlineLenHint();
     });
@@ -987,12 +1224,20 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     );
     this.updateOutlineEnhanceClass();
     this.updateClipEnhanceClass();
+    // clip 折叠块状态必须在这里就绪：后面的 outline 同步和编辑器扩展
+    // 会在注册后立刻使用它们，初始化晚了会抛 undefined 访问。
+    this.clipStyleVersion = 0;
+    this.dragClipOutline = null;
+    this.expandedClips = new Set();
+    this.clipBlockCache = new Map();
+    this.applyingClipOutline = false;
     this.register(() => document.body.classList.remove(CLIP_ENHANCE_CLASS));
     this.register(() => {
       if (this.outlineRefreshTimer) clearTimeout(this.outlineRefreshTimer);
     });
     this.observeOutlineViews();
     this.scheduleOutlineStamp();
+    void this.syncClipOutlineItems();
 
     this.registerEvent(
       this.app.workspace.on("active-leaf-change", () =>
@@ -1027,42 +1272,325 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       })
     );
 
-    // ===== 引用格式整理：clip 折叠块（实时预览替换 + 拖动移动） =====
-    this.clipStyleVersion = 0;
-    this.dragClip = null;
+    // ===== 引用格式整理：clip 折叠块（实时预览替换） =====
     const clipPluginInstance = this;
+    // 跨行替换装饰（把整个 ```clip 块换成折叠组件）会替换换行符，
+    // CodeMirror 规定这类装饰必须由 StateField 提供，不能由 ViewPlugin 提供。
+    // 所以这里用 StateField 注册，并用 WeakMap 缓存每份文档的块列表做增量重建。
+    const clipStateCache = new WeakMap();
+
+    const incrementClipBlocks = (blocks, changeSet, doc) => {
+      const dirtyOld = [];
+      const dirtyNew = [];
+      changeSet.iterChangedRanges((fromA, toA, fromB, toB) => {
+        dirtyOld.push({ from: fromA, to: toA });
+        dirtyNew.push({ from: fromB, to: toB });
+      });
+      const kept = [];
+      const rescan = [];
+      for (const block of blocks) {
+        const mapped = {
+          ...block,
+          openFrom: changeSet.mapPos(block.openFrom, 1),
+          closeTo: changeSet.mapPos(block.closeTo, -1)
+        };
+        const hit = dirtyOld.some(
+          (range) => block.closeTo > range.from && block.openFrom < range.to
+        );
+        (hit ? rescan : kept).push(mapped);
+      }
+      const spans = [];
+      for (const range of dirtyNew) {
+        spans.push(clipScanSpan(doc, range.from, range.to));
+      }
+      for (const block of rescan) {
+        spans.push(clipScanSpan(doc, block.openFrom, block.closeTo));
+      }
+      const mergedSpans = mergeClipScanSpans(spans);
+      const scanned = [];
+      for (const span of mergedSpans) {
+        scanned.push(...scanClipBlocks(doc, span.fromLine, span.toLine));
+      }
+      // kept 与 scanned 各自按 openFrom 升序，归并去重，避免整表排序。
+      const keptStarts = new Set();
+      for (const block of kept) keptStarts.add(block.openFrom);
+      const merged = [];
+      let keptIndex = 0;
+      let scannedIndex = 0;
+      while (keptIndex < kept.length || scannedIndex < scanned.length) {
+        const takeKept =
+          scannedIndex >= scanned.length ||
+          (keptIndex < kept.length &&
+            kept[keptIndex].openFrom <= scanned[scannedIndex].openFrom);
+        if (takeKept) {
+          merged.push(kept[keptIndex]);
+          keptIndex += 1;
+        } else {
+          const block = scanned[scannedIndex];
+          scannedIndex += 1;
+          if (!keptStarts.has(block.openFrom)) merged.push(block);
+        }
+      }
+      return {
+        blocks: merged,
+        scanned,
+        rescanCount: rescan.length,
+        dirtyOld
+      };
+    };
+
+    const clipFileOfState = (state) => {
+      const info = state.field(editorInfoField, null);
+      return info && info.file ? info.file.path : "";
+    };
+
+    const finishClipDeco = (doc, blocks, filePath) => {
+      const entries = buildClipBlockEntries(
+        clipPluginInstance,
+        doc,
+        blocks,
+        filePath
+      );
+      const builder = new RangeSetBuilder();
+      for (const entry of entries) {
+        builder.add(entry.from, entry.to, entry.value);
+      }
+      return builder.finish();
+    };
+
+    const clipDecorationsField = StateField.define({
+      create(state) {
+        try {
+          if (
+            !clipPluginInstance.isClipBlockEnabled() ||
+            !state.field(editorLivePreviewField, false)
+          ) {
+            clipStateCache.set(state, {
+              version: clipPluginInstance.clipStyleVersion || 0,
+              blocks: []
+            });
+            return RangeSet.empty;
+          }
+          const blocks = scanClipBlocks(state.doc, 1, state.doc.lines);
+          clipStateCache.set(state, {
+            version: clipPluginInstance.clipStyleVersion || 0,
+            blocks
+          });
+          return finishClipDeco(state.doc, blocks, clipFileOfState(state));
+        } catch (error) {
+          clipPluginInstance.captureError("clip-state-create", error);
+          clipStateCache.set(state, {
+            version: clipPluginInstance.clipStyleVersion || 0,
+            blocks: []
+          });
+          return RangeSet.empty;
+        }
+      },
+      update(decoSet, tr) {
+        try {
+          const enabled = clipPluginInstance.isClipBlockEnabled();
+          const live = tr.state.field(editorLivePreviewField, false);
+          if (!enabled || !live) {
+            clipStateCache.set(tr.state, {
+              version: clipPluginInstance.clipStyleVersion || 0,
+              blocks: []
+            });
+            return RangeSet.empty;
+          }
+          const version = clipPluginInstance.clipStyleVersion || 0;
+          const prev = clipStateCache.get(tr.startState) || null;
+          const filePath = clipFileOfState(tr.state);
+
+          if (!tr.docChanged && prev && prev.version === version) {
+            return decoSet;
+          }
+          if (!prev || prev.version !== version) {
+            const blocks = scanClipBlocks(tr.state.doc, 1, tr.state.doc.lines);
+            clipStateCache.set(tr.state, {
+              version,
+              blocks
+            });
+            return finishClipDeco(tr.state.doc, blocks, filePath);
+          }
+          const result = incrementClipBlocks(
+            prev.blocks,
+            tr.changes,
+            tr.state.doc
+          );
+          clipStateCache.set(tr.state, {
+            version,
+            blocks: result.blocks
+          });
+          // 快速路径：编辑点没碰到任何折叠块（最常见），旧装饰整体平移即可。
+          if (result.scanned.length === 0 && result.rescanCount === 0) {
+            return decoSet.map(tr.changes);
+          }
+          // 装饰增量：未受影响的旧装饰随变化平移后原样保留（widget 相同，DOM 复用）；
+          // 只有变化区域内的装饰被丢弃、由重扫结果重建。
+          const mapped = decoSet.map(tr.changes);
+          const entries = [];
+          const keptStarts = new Set();
+          const iter = mapped.iter();
+          while (iter.value) {
+            const { from, to, value } = iter;
+            const hit = result.dirtyOld.some(
+              (range) => to > range.from && from < range.to
+            );
+            if (!hit) {
+              entries.push({ from, to, value });
+              keptStarts.add(from);
+            }
+            iter.next();
+          }
+          const scannedBlocks = result.scanned.filter(
+            (block) => !keptStarts.has(block.openFrom)
+          );
+          const scannedEntries = buildClipBlockEntries(
+            clipPluginInstance,
+            tr.state.doc,
+            scannedBlocks,
+            filePath
+          );
+          // 两者都已按 from 升序，归并即可，避免整表排序。
+          const builder = new RangeSetBuilder();
+          let keptIndex = 0;
+          let scannedIndex = 0;
+          while (
+            keptIndex < entries.length ||
+            scannedIndex < scannedEntries.length
+          ) {
+            let entry;
+            if (
+              scannedIndex >= scannedEntries.length ||
+              (keptIndex < entries.length &&
+                entries[keptIndex].from <= scannedEntries[scannedIndex].from)
+            ) {
+              entry = entries[keptIndex];
+              keptIndex += 1;
+            } else {
+              entry = scannedEntries[scannedIndex];
+              scannedIndex += 1;
+            }
+            builder.add(entry.from, entry.to, entry.value);
+          }
+          return builder.finish();
+        } catch (error) {
+          clipPluginInstance.captureError("clip-state-update", error);
+          clipStateCache.set(tr.state, {
+            version: clipPluginInstance.clipStyleVersion || 0,
+            blocks: []
+          });
+          return RangeSet.empty;
+        }
+      },
+      provide(field) {
+        return EditorView.decorations.from(field);
+      }
+    });
+
+    this.registerEditorExtension(clipDecorationsField);
+
+    // 头部行的边框/白底样式：Obsidian 的 CodeMirror 对 line 装饰与代码块行组合有
+    // 布局崩溃缺陷，所以行样式改由这个 ViewPlugin 直接维护 DOM class（只加样式，
+    // 不提供任何装饰，不影响折叠装饰的 StateField 规则）。
     this.registerEditorExtension(
       ViewPlugin.fromClass(
         class {
           constructor(view) {
-            this.version = clipPluginInstance.clipStyleVersion;
-            this.decorations = buildClipDecorations(clipPluginInstance, view);
+            this.applyClasses(view);
           }
 
           update(update) {
             if (
               update.docChanged ||
-              this.version !== clipPluginInstance.clipStyleVersion
+              update.viewportChanged
             ) {
-              this.version = clipPluginInstance.clipStyleVersion;
-              this.decorations = buildClipDecorations(clipPluginInstance, update.view);
+              this.applyClasses(update.view);
             }
           }
-        },
-        {
-          decorations: (value) => value.decorations,
-          eventHandlers: {
-            drop(event, view) {
-              return handleClipDrop(clipPluginInstance, event, view);
+
+          applyClasses(view) {
+            const cached = clipStateCache.get(view.state);
+            const blocks = cached ? cached.blocks : [];
+            const info = view.state.field(editorInfoField, null);
+            const filePath = info && info.file ? info.file.path : "";
+            const doc = view.state.doc;
+            const content = view.contentDOM;
+            if (blocks.length === 0 || !content) return;
+
+            const blockByPos = (pos) => {
+              let low = 0;
+              let high = blocks.length - 1;
+              while (low <= high) {
+                const mid = (low + high) >> 1;
+                const block = blocks[mid];
+                if (pos < block.openFrom) high = mid - 1;
+                else if (pos > block.closeTo) low = mid + 1;
+                else return block;
+              }
+              return null;
+            };
+
+            for (const child of content.children) {
+              if (
+                !child.classList ||
+                !child.classList.contains("cm-line")
+              ) {
+                continue;
+              }
+              let pos = -1;
+              try {
+                pos = view.posAtDOM(child, 0);
+              } catch (error) {
+                continue;
+              }
+              pos = Math.min(Math.max(pos, 0), doc.length);
+              const block = blockByPos(pos);
+              const lineNum = doc.lineAt(pos).number;
+              let wanted = [];
+              if (
+                block &&
+                !clipPluginInstance.isClipExpandedByPath(
+                  filePath,
+                  block.title
+                )
+              ) {
+                const openNum = doc.lineAt(block.openFrom).number;
+                const closeNum = doc.lineAt(block.closeTo).number;
+                const contentFirst = openNum + 1;
+                const contentLast = closeNum - 1;
+                const visibleLast = Math.min(contentLast, openNum + 4);
+                if (lineNum >= contentFirst && lineNum <= visibleLast) {
+                  wanted = ["valar-clip-l"];
+                  if (lineNum === contentFirst) {
+                    wanted.push("valar-clip-l-top", "valar-clip-l-title");
+                  }
+                  if (lineNum === visibleLast) {
+                    wanted.push("valar-clip-l-bot");
+                  }
+                }
+              }
+              const current = Array.from(child.classList).filter((name) =>
+                name.startsWith("valar-clip-l")
+              );
+              const same =
+                current.length === wanted.length &&
+                wanted.every((name) => child.classList.contains(name));
+              if (same) continue;
+              for (const name of current) child.classList.remove(name);
+              for (const name of wanted) child.classList.add(name);
             }
           }
         }
       )
     );
-
     // 阅读视图：把 ```clip 代码块替换成标题 + 3 行预览的静态块（渲染时处理一次，无高频刷新）。
-    this.registerMarkdownPostProcessor((element) => {
-      if (!clipPluginInstance.settings.quoteFormatEnabled) return;
+    this.registerMarkdownPostProcessor((element, context) => {
+      if (!clipPluginInstance.isClipBlockEnabled()) return;
+      const sourcePath =
+        context && typeof context.sourcePath === "string"
+          ? context.sourcePath
+          : "";
       const pres = element.matches("pre")
         ? [element]
         : Array.from(element.querySelectorAll("pre"));
@@ -1075,7 +1603,30 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
           .filter((line) => line.trim() !== "");
         const title = nonEmpty[0] || "clip";
         const previewLines = nonEmpty.slice(1, 4);
-        pre.replaceWith(buildClipBlockDom(title, previewLines, null));
+        if (clipPluginInstance.isClipExpandedByPath(sourcePath, title)) continue;
+        pre.replaceWith(
+          buildClipBlockDom(title, previewLines, () => {
+            const file =
+              sourcePath
+                ? clipPluginInstance.app.vault.getAbstractFileByPath(
+                    sourcePath
+                  )
+                : null;
+            clipPluginInstance.toggleClipExpanded(file, title);
+            // 让阅读视图按新状态重新渲染
+            clipPluginInstance.app.workspace.iterateAllLeaves((leaf) => {
+              const view = leaf.view;
+              if (
+                view &&
+                view.getViewType() === "markdown" &&
+                view.previewMode &&
+                typeof view.previewMode.rerender === "function"
+              ) {
+                view.previewMode.rerender(true);
+              }
+            });
+          })
+        );
       }
     });
 
@@ -2015,6 +2566,8 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       this.settings.modeSwitcherEnabled !== false;
     this.settings.quoteFormatEnabled =
       this.settings.quoteFormatEnabled !== false;
+    this.settings.clipBlockEnabled =
+      this.settings.clipBlockEnabled !== false;
     const copyImageWidth = Number(this.settings.copyImageWidth);
     this.settings.copyImageWidth = Number.isFinite(copyImageWidth)
       ? Math.min(1200, Math.max(200, Math.round(copyImageWidth)))
@@ -2166,7 +2719,6 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       this.statsSegmentEl.setText(display);
       this.updateLinksSegment(this.app.workspace.getActiveFile());
       this.updateStatusUnderline(wordCount, characterCount, headingCounts);
-      this.refreshOutlineLenHint(text);
       this.isDirty = false;
     } catch (error) {
       console.error("[valar-style-enhancement] refresh failed", error);
@@ -2555,6 +3107,43 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     const headingText = inner ? inner.textContent.trim() : "";
     if (!headingText) return;
 
+    if (itemEl.classList.contains("valar-clip-outline-item")) {
+      const info = this.getOutlineInfoForEl(outlineEl);
+      if (!info) return;
+      const openLine = Number(itemEl.getAttribute("data-clip-line") || "0");
+      const closeLine = Number(
+        itemEl.getAttribute("data-clip-close-line") || "-1"
+      );
+      const title = itemEl.getAttribute("data-clip-title") || "clip";
+      event.preventDefault();
+      event.stopPropagation();
+      const menu = new Menu();
+      menu.addItem((item) =>
+        item
+          .setTitle("复制正文=文本：折叠块")
+          .setIcon("copy")
+          .onClick(() =>
+            void this.copyClipBlockText(info.file, openLine, closeLine)
+          )
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle("复制文件地址=文本")
+          .setIcon("map-pin")
+          .onClick(() => void this.copyFileAddress(info.file))
+      );
+      menu.addSeparator();
+      const expanded = this.isClipExpanded(info.file, title);
+      menu.addItem((item) =>
+        item
+          .setTitle(expanded ? "折叠：折叠块" : "展开：折叠块")
+          .setIcon(expanded ? "minimize-2" : "maximize-2")
+          .onClick(() => this.toggleClipExpanded(info.file, title))
+      );
+      menu.showAtPosition({ x: event.clientX, y: event.clientY });
+      return;
+    }
+
     const found = this.matchOutlineHeading(outlineEl, itemEl, headingText);
     if (!found) return;
 
@@ -2741,7 +3330,11 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
         }
       }
 
-      const items = Array.from(view.containerEl.querySelectorAll(".tree-item"));
+      const items = Array.from(
+        view.containerEl.querySelectorAll(
+          ".tree-item:not(.valar-clip-outline-item)"
+        )
+      );
       for (const itemEl of items) {
         const inner = itemEl.firstElementChild
           ? itemEl.firstElementChild.querySelector(".tree-item-inner")
@@ -2844,6 +3437,7 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     this.outlineStampTimer = window.setTimeout(() => {
       this.outlineStampTimer = null;
       this.stampOutlineHeadingLevels();
+      void this.syncClipOutlineItems();
     }, 300);
   }
 
@@ -2870,8 +3464,410 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
   updateClipEnhanceClass() {
     document.body.classList.toggle(
       CLIP_ENHANCE_CLASS,
-      this.settings.quoteFormatEnabled !== false
+      this.isClipBlockEnabled()
     );
+  }
+
+  /** 折叠块依赖 F（局部分享）；F 又依赖 D。上游任一关闭时折叠块整体停用。 */
+  isClipBlockEnabled() {
+    return (
+      this.settings.clipBlockEnabled !== false &&
+      this.settings.shareEnabled !== false &&
+      this.isNoteComposerEnabled()
+    );
+  }
+
+  isClipExpandedByPath(filePath, title) {
+    if (!this.expandedClips) return false;
+    return this.expandedClips.has(`${filePath}::${title}`);
+  }
+
+  isClipExpanded(file, title) {
+    if (!file) return false;
+    return this.isClipExpandedByPath(file.path, title);
+  }
+
+  toggleClipExpanded(file, title) {
+    if (!file) return;
+    const key = `${file.path}::${title}`;
+    if (this.expandedClips.has(key)) {
+      this.expandedClips.delete(key);
+    } else {
+      this.expandedClips.add(key);
+    }
+    this.clipStyleVersion = (this.clipStyleVersion || 0) + 1;
+    // StateField 只在编辑器事务时重算：派发空事务让所有打开的编辑器
+    // 重新生成折叠装饰（展开的块恢复成普通代码块）。
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const cm = leaf.view && leaf.view.editor && leaf.view.editor.cm;
+      if (cm && typeof cm.dispatch === "function") {
+        cm.dispatch({});
+      }
+    }
+    void this.syncClipOutlineItems();
+  }
+
+  /**
+   * 大纲树顶级条目的容器。新版本 Obsidian 大纲 DOM 没有 .tree class：
+   * 树根的 childrenEl 是一个挂在视图 contentEl 下的匿名 div。
+   * 优先读视图实例的 tree.rootEl.childrenEl，取不到时退回 DOM 查找。
+   */
+  getOutlineTreeContainer(el, view) {
+    let rootEl = null;
+    if (view && view.tree) {
+      rootEl = view.tree.rootEl || view.tree.root || null;
+      if (!rootEl && view.tree.infinityScroll) {
+        rootEl = view.tree.infinityScroll.rootEl || null;
+      }
+    }
+    if (
+      rootEl &&
+      rootEl.childrenEl &&
+      rootEl.childrenEl.isConnected
+    ) {
+      return rootEl.childrenEl;
+    }
+    const firstTopItem = el.querySelector(".tree-item");
+    if (
+      firstTopItem &&
+      firstTopItem.parentElement &&
+      !firstTopItem.parentElement.closest(".tree-item")
+    ) {
+      return firstTopItem.parentElement;
+    }
+    return null;
+  }
+
+  /** 读文件并扫描其中的 ```clip 块；按 mtime 缓存，避免大纲同步频繁读文件。 */
+  async getClipBlocksForFile(file) {
+    if (!(file instanceof TFile)) return [];
+    let mtime = 0;
+    try {
+      mtime = (file.stat && file.stat.mtime) || 0;
+    } catch (error) {
+      /* 拿不到 mtime 就按 0 处理，缓存失效走重读 */
+    }
+    const cached = this.clipBlockCache.get(file.path);
+    if (cached && cached.mtime === mtime) return cached.blocks;
+    try {
+      const text = await this.app.vault.cachedRead(file);
+      const blocks = scanClipBlocksFromText(text);
+      this.clipBlockCache.set(file.path, { mtime, blocks });
+      return blocks;
+    } catch (error) {
+      console.warn("[valar-style-enhancement] 读取折叠块失败", error);
+      return [];
+    }
+  }
+
+  /**
+   * 把每个 ```clip 块作为独立顶级条目插入大纲页面：
+   * 块按行号定位：位于「其后第一个标题」的顶级条目之前；若它夹在前一个标题和其子标题之间，
+   * 则放到前一个标题的整个子树之后，保持顶级不被框住，
+   * 不缩进、不包含子项；点击条目在编辑器里跳到对应行。
+   */
+  async syncClipOutlineItems() {
+    if (this.applyingClipOutline) return;
+    if (!this.isClipBlockEnabled()) {
+      for (const leaf of this.app.workspace.getLeavesOfType("outline")) {
+        const el = leaf.view && leaf.view.containerEl;
+        if (!el) continue;
+        el.querySelectorAll(".valar-clip-outline-item").forEach((node) =>
+          node.remove()
+        );
+      }
+      return;
+    }
+    this.applyingClipOutline = true;
+    try {
+      for (const leaf of this.app.workspace.getLeavesOfType("outline")) {
+        const view = leaf.view;
+        const el = view && view.containerEl;
+        if (!el) continue;
+        const info = this.getOutlineInfoForEl(el);
+        if (!info) continue;
+        const treeRoot = this.getOutlineTreeContainer(el, view);
+        if (!treeRoot) continue;
+
+        if (!treeRoot.dataset.valarClipDropBound) {
+          treeRoot.dataset.valarClipDropBound = "true";
+          treeRoot.addEventListener("dragover", (event) => {
+            if (!this.dragClipOutline) return;
+            const targetItem =
+              event.target instanceof Element
+                ? event.target.closest(".tree-item")
+                : null;
+            if (!targetItem) return;
+            event.preventDefault();
+            if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+            treeRoot
+              .querySelectorAll(".valar-clip-drop-target")
+              .forEach((node) =>
+                node.classList.remove("valar-clip-drop-target")
+              );
+            targetItem.classList.add("valar-clip-drop-target");
+          });
+          treeRoot.addEventListener("dragleave", (event) => {
+            const targetItem =
+              event.target instanceof Element
+                ? event.target.closest(".tree-item")
+                : null;
+            if (targetItem) {
+              targetItem.classList.remove("valar-clip-drop-target");
+            }
+          });
+          treeRoot.addEventListener("drop", (event) => {
+            const drag = this.dragClipOutline;
+            this.dragClipOutline = null;
+            if (!drag) return;
+            event.preventDefault();
+            const targetItem =
+              event.target instanceof Element
+                ? event.target.closest(".tree-item")
+                : null;
+            if (!targetItem) return;
+            treeRoot
+              .querySelectorAll(".valar-clip-drop-target")
+              .forEach((node) =>
+                node.classList.remove("valar-clip-drop-target")
+              );
+            let targetLine = null;
+            if (targetItem.classList.contains("valar-clip-outline-item")) {
+              const line = Number(targetItem.getAttribute("data-clip-line"));
+              if (Number.isFinite(line)) targetLine = line;
+            } else {
+              const inner = targetItem.firstElementChild
+                ? targetItem.firstElementChild.querySelector(".tree-item-inner")
+                : null;
+              const text = inner ? inner.textContent.trim() : "";
+              const info = this.getOutlineInfoForEl(el);
+              const heading = info
+                ? this.matchHeadingByOutlineItem(
+                    el,
+                    targetItem,
+                    text,
+                    info.headings
+                  )
+                : null;
+              if (heading && heading.position && heading.position.start) {
+                targetLine = heading.position.start.line;
+              }
+            }
+            if (targetLine == null) return;
+            if (
+              targetItem.classList.contains("valar-clip-outline-item") &&
+              drag.openLine === targetLine
+            ) {
+              return;
+            }
+            void this.moveClipBlockInFile(
+              drag.file,
+              drag.openLine,
+              drag.closeLine,
+              targetLine
+            );
+          });
+        }
+
+        const headings = info.headings || [];
+        const itemIndex = new Map();
+        for (const itemEl of el.querySelectorAll(
+          ".tree-item:not(.valar-clip-outline-item)"
+        )) {
+          const inner = itemEl.firstElementChild
+            ? itemEl.firstElementChild.querySelector(".tree-item-inner")
+            : null;
+          const text = inner ? inner.textContent.trim() : "";
+          if (!text) continue;
+          const heading = this.matchHeadingByOutlineItem(
+            el,
+            itemEl,
+            text,
+            headings
+          );
+          if (heading) itemIndex.set(heading, itemEl);
+        }
+
+        const blocks = await this.getClipBlocksForFile(info.file);
+        const signature = (block) =>
+          `${block.openLine}::${block.closeLine}::${block.title || "clip"}`;
+        const existing = Array.from(
+          el.querySelectorAll(".valar-clip-outline-item")
+        ).map(
+          (node) =>
+            `${node.getAttribute("data-clip-line")}::${node.getAttribute(
+              "data-clip-close-line"
+            )}::${node.getAttribute("data-clip-title")}::${node.getAttribute(
+              "data-expanded"
+            )}`
+        );
+        const target = blocks.map(
+          (block) =>
+            `${signature(block)}::${this.isClipExpanded(
+              info.file,
+              block.title
+            )}`
+        );
+        const unchanged =
+          existing.length === target.length &&
+          existing.every((value, index) => value === target[index]);
+        if (unchanged) continue;
+
+        el.querySelectorAll(".valar-clip-outline-item").forEach((node) =>
+          node.remove()
+        );
+
+        for (const block of blocks) {
+          const nextHeading = headings.find(
+            (heading) =>
+              heading.position &&
+              heading.position.start &&
+              heading.position.start.line > block.openLine
+          );
+          let prevHeading = null;
+          for (const heading of headings) {
+            const line =
+              heading.position &&
+              heading.position.start &&
+              heading.position.start.line;
+            if (typeof line === "number" && line < block.openLine) {
+              prevHeading = heading;
+            }
+          }
+          const anchorItem = nextHeading
+            ? itemIndex.get(nextHeading) || null
+            : null;
+          const prevItem = prevHeading
+            ? itemIndex.get(prevHeading) || null
+            : null;
+          const item = buildClipOutlineItemDom(this, block, info.file);
+          item.setAttribute(
+            "data-expanded",
+            this.isClipExpanded(info.file, block.title) ? "true" : "false"
+          );
+
+          const topOf = (startItem) => {
+            let top = startItem;
+            while (
+              top &&
+              top.parentElement &&
+              top.parentElement !== treeRoot
+            ) {
+              const parentItem = top.parentElement.closest(".tree-item");
+              if (!parentItem) break;
+              top = parentItem;
+            }
+            return top && top.parentElement === treeRoot ? top : null;
+          };
+
+          if (!nextHeading) {
+            treeRoot.appendChild(item);
+          } else if (
+            prevItem &&
+            prevHeading.level < nextHeading.level
+          ) {
+            // 块夹在前一个标题与其子标题之间：放到前一个标题的整个子树之后，保持顶级不被框住。
+            const prevTop = topOf(prevItem);
+            if (prevTop) {
+              prevTop.insertAdjacentElement("afterend", item);
+            } else {
+              treeRoot.appendChild(item);
+            }
+          } else {
+            const nextTop = topOf(anchorItem);
+            if (nextTop) {
+              treeRoot.insertBefore(item, nextTop);
+            } else {
+              treeRoot.appendChild(item);
+            }
+          }
+        }
+      }
+    } catch (error) {
+      console.warn("[valar-style-enhancement] 同步大纲折叠块失败", error);
+    } finally {
+      this.applyingClipOutline = false;
+    }
+  }
+
+  /** 复制大纲里某个折叠块的完整源码（含 ```clip 围栏），粘贴到别处仍是折叠块。 */
+  async copyClipBlockText(file, openLine, closeLine) {
+    if (!(file instanceof TFile)) return;
+    try {
+      const lines = (await this.app.vault.cachedRead(file))
+        .replace(/\r\n?/g, "\n")
+        .split("\n");
+      const start = Math.max(0, Math.min(openLine, lines.length - 1));
+      let end = closeLine >= 0 && closeLine < lines.length ? closeLine : start;
+      if (!/^\s*```\s*clip\b.*$/.test(lines[start])) {
+        new Notice("该折叠块已不存在，请刷新大纲后重试。");
+        return;
+      }
+      if (end <= start || !/^\s*```\s*$/.test(lines[end])) {
+        end = start + 1;
+        while (end < lines.length && !/^\s*```\s*$/.test(lines[end])) {
+          end += 1;
+        }
+      }
+      const text = lines.slice(start, Math.min(end + 1, lines.length)).join("\n");
+      await navigator.clipboard.writeText(text);
+      new Notice("已复制折叠块正文。");
+    } catch (error) {
+      console.error("[valar-style-enhancement] 复制折叠块失败", error);
+      new Notice("复制折叠块失败，请手动复制。");
+    }
+  }
+
+  /**
+   * 大纲页面拖动折叠块重组：把整块源码挪到目标行之前（可撤销）。
+   * 完成后只刷新大纲里的折叠块条目，不重绘行数圆点（避免大文件卡顿）。
+   */
+  async moveClipBlockInFile(file, fromLine, closeLine, targetLine) {
+    if (!(file instanceof TFile)) return;
+    const { editor } = await this.openEditorAtHeading(
+      file,
+      Math.max(0, fromLine)
+    );
+    if (!editor) return;
+    try {
+      const lines = editor.getValue().replace(/\r\n?/g, "\n").split("\n");
+      const start = Math.max(0, Math.min(fromLine, lines.length - 1));
+      if (!/^\s*```\s*clip\b.*$/.test(lines[start])) {
+        new Notice("折叠块位置已变化，请先刷新大纲再拖动。");
+        return;
+      }
+      let end =
+        closeLine >= 0 && closeLine < lines.length ? closeLine : start;
+      if (!/^\s*```\s*$/.test(lines[end])) {
+        end = start + 1;
+        while (end < lines.length && !/^\s*```\s*$/.test(lines[end])) {
+          end += 1;
+        }
+      }
+      if (end >= lines.length) {
+        new Notice("找不到折叠块的结束围栏，未移动。");
+        return;
+      }
+
+      const blockLines = lines.slice(start, end + 1);
+      const merged = lines.slice(0, start).concat(lines.slice(end + 1));
+      let insertAt = Math.max(0, Math.min(targetLine, merged.length));
+      if (targetLine > start) {
+        insertAt = Math.max(0, insertAt - blockLines.length);
+      }
+      merged.splice(insertAt, 0, ...blockLines);
+      editor.setValue(merged.join("\n"));
+      editor.setCursor({
+        line: Math.min(insertAt, Math.max(0, merged.length - 1)),
+        ch: 0
+      });
+      new Notice("已移动折叠块。");
+      this.clipBlockCache.delete(file.path);
+      void this.syncClipOutlineItems();
+    } catch (error) {
+      console.error("[valar-style-enhancement] 大纲拖动折叠块失败", error);
+      new Notice("移动折叠块失败，请手动处理。");
+    }
   }
 
   /**
@@ -2895,6 +3891,7 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
       }
       this.scheduleOutlineStamp();
       this.refreshOutlineLenHint();
+      void this.syncClipOutlineItems();
     }, 150);
   }
 
@@ -4057,6 +5054,31 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     }
   }
 
+  async pasteClipboardAsClipBlock(editor) {
+    if (!this.isClipBlockEnabled()) {
+      new Notice(
+        "折叠块未启用，请到设置里打开「K 引用格式整理」中的「启用折叠块」（依赖 F 局部分享）。"
+      );
+      return;
+    }
+    try {
+      const raw = await navigator.clipboard.readText();
+      const text = (raw || "").replace(/\r\n?/g, "\n");
+      if (!text.trim()) {
+        new Notice("剪贴板里没有纯文本。");
+        return;
+      }
+      // 包成 clip 代码块：渲染层会把首个非空行当标题、其后最多 3 行当预览，
+      // 所以这里不需要裁剪内容，原样包裹即可。
+      const block =
+        "```clip\n" + text + (text.endsWith("\n") ? "" : "\n") + "```\n";
+      editor.replaceRange(block, editor.getCursor());
+    } catch (error) {
+      console.error("[valar-style-enhancement] 粘贴=文本：折叠块失败", error);
+      new Notice("读取剪贴板失败，请先复制文本后再试。");
+    }
+  }
+
   // ===== 派生状态 + 文件列表增强 =====
   computeFolderFileCounts() {
     const counts = new Map();
@@ -4763,7 +5785,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const shareSetting = new Setting(containerEl)
       .setName("启用局部分享")
-      .setDesc("总开关。开启后：光标在表格里右键 →「复制表格为图片」。本功能依赖 D，D 关闭时整体停用。大纲页面的复制命令（复制标题=文本：整页大纲 / 复制正文=文本：所在标题+下级 / 复制正文=图片：所在标题+下级）在 D 的大纲右键菜单里。")
+      .setDesc("总开关。开启后：光标在表格里右键 →「复制表格为图片」；K 的折叠块也依赖本开关（本开关关闭时折叠块停用）。本功能依赖 D，D 关闭时整体停用。大纲页面的复制命令（复制标题=文本：整页大纲 / 复制正文=文本：所在标题+下级 / 复制正文=图片：所在标题+下级）在 D 的大纲右键菜单里。")
       .addToggle((toggle) =>
         toggle
           .setValue(plugin.settings.shareEnabled)
@@ -5002,7 +6024,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("启用引用格式整理")
-      .setDesc("总开关。命令与正文右键「引用整理」会自动判断：未全部引用时，整理成单行并补上 >；已全部引用时，合并成一行 >，但保留结尾的空引用行。空行忽略，未选中时处理整篇文档。另外启用「折叠块」渲染样式：从外部复制来的文本用 clip 代码块包裹（```clip），阅读/实时预览里会被强制折叠成约四行高的块——块内第一个非空行作为标题，其后最多 3 个非空行作为内容预览；实时预览里可拖动块改变位置；全文只有切到源码模式才可见、可编辑。")
+      .setDesc("总开关。命令与正文右键「引用整理」会自动判断：未全部引用时，整理成单行并补上 >；已全部引用时，合并成一行 >，但保留结尾的空引用行。空行忽略，未选中时处理整篇文档。")
       .addToggle((toggle) =>
         toggle
           .setValue(plugin.settings.quoteFormatEnabled)
@@ -5011,6 +6033,24 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
             await plugin.saveSettings();
           })
       );
+
+    const clipSubDisabled = sectionSubDisabled || !plugin.settings.shareEnabled;
+    const clipBlockSetting = new Setting(containerEl)
+      .setName("启用折叠块")
+      .setDesc("依赖「F 局部分享」，F 关闭时本开关变淡停用。开启后，clip 代码块（```clip）在阅读/实时预览里强制折叠成约四行高的块：块内第一个非空行作为标题，其后最多 3 个非空行作为内容预览；正文中不可拖动，源码模式可见全文。折叠块还会作为独立顶级条目显示在大纲页面里（块状样式，点击可跳到编辑器对应位置），在大纲里拖动条目可重组块的位置（可撤销），大纲右键可「展开：折叠块 / 折叠：折叠块」切换，也支持复制正文与文件地址。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(plugin.settings.clipBlockEnabled)
+          .setDisabled(clipSubDisabled)
+          .onChange(async (value) => {
+            plugin.settings.clipBlockEnabled = value;
+            await plugin.saveSettings();
+          })
+      );
+    clipBlockSetting.settingEl.classList.toggle(
+      "valar-setting-faded",
+      clipSubDisabled
+    );
 
   }
 }
