@@ -69,6 +69,8 @@
  *         之后交给 Obsidian 自然刷新，不做高频重复刷新；
  *         行数圆点（块长提示）只在切换大纲聚焦、移动/合并命令后重算，
  *         不随字数定时刷新重绘，避免大文件周期性卡顿；
+ *         大纲页点条目跳转时再补一次兜底刷新（捕获阶段点击委托，只在大纲条目上触发，
+ *         自然刷新保持原来的慢节奏）；
  *         onOutlineContextMenu + stampOutlineHeadingLevels（data-heading-level）+
  *         refreshOutlineLenHint / applyOutlineLenHint（.valar-outline-len）；
  *         runOutlineHeadingDelete / runDeleteHeading（大纲右键删除整节，setSelection+replaceSelection 实现可撤销）；
@@ -139,7 +141,8 @@
  *   功能：命令与正文右键菜单「引用整理」：未全部引用时整理成单行 > 并补引用；
  *         已全部引用时合并成一行 >，保留结尾空引用行。
  *         命令与正文右键菜单「粘贴=文本：折叠块」：把剪贴板里的纯文本包成 clip 代码块
- *         插到光标处（剪贴板为空时提示），走编辑器事务、Ctrl+Z 可撤销。
+ *         插到光标处（剪贴板为空时提示），走编辑器事务、Ctrl+Z 可撤销；
+ *         若剪贴板里有 ``` 围栏，外层围栏自动加长一级，防止内层闭合行提前收口泄漏正文。
  *         折叠块（自 F 迁入，独立开关 clipBlockEnabled，依赖 F 局部分享，F 关闭时停用变淡）：
  *         从外部复制来的文本用 clip 代码块包裹（```clip），
  *         实时预览里「头部 + 隐藏部」渲染：头部（标题 + 最多 3 行预览）是真实文档文本，
@@ -167,7 +170,8 @@
  *         折叠块：isClipBlockEnabled（clipBlockEnabled && shareEnabled && D 总开关）；
  *         updateClipEnhanceClass 按它给 body 挂 .valar-clip-enhance；
  *         实时预览 StateField（跨行替换装饰必须由 StateField 提供；
- *         scanClipBlocks / buildClipBlockEntries / clipScanSpan / mergeClipScanSpans；
+ *         scanClipBlocks / buildClipBlockEntries / clipScanSpan / mergeClipScanSpans
+ *         （扫描支持变长围栏，闭合要求不短于打开围栏）；
  *         正文中不可拖动；
  *         头部行的白底边框样式由独立 ViewPlugin 直接维护行 DOM 的 class
  *         （Obsidian 的 CodeMirror 对 line 装饰与代码块行的组合存在布局崩溃缺陷，故不用 line 装饰）；
@@ -837,15 +841,18 @@ function scanClipBlocks(doc, fromLine, toLine) {
   let i = start;
   while (i <= end) {
     const openLine = doc.line(i);
-    if (!/^\s*```\s*clip\b.*$/.test(openLine.text)) {
+    const openMatch = /^\s*(`{3,})\s*clip\b.*$/.exec(openLine.text);
+    if (!openMatch) {
       i += 1;
       continue;
     }
+    const fenceLength = openMatch[1].length;
 
     let close = null;
     let j = i + 1;
     while (j <= end) {
-      if (/^\s*```\s*$/.test(doc.line(j).text)) {
+      const closeMatch = /^\s*(`{3,})\s*$/.exec(doc.line(j).text);
+      if (closeMatch && closeMatch[1].length >= fenceLength) {
         close = doc.line(j);
         break;
       }
@@ -880,13 +887,16 @@ function scanClipBlocksFromText(text) {
   const blocks = [];
   let i = 0;
   while (i < lines.length) {
-    if (!/^\s*```\s*clip\b.*$/.test(lines[i])) {
+    const openMatch = /^\s*(`{3,})\s*clip\b.*$/.exec(lines[i]);
+    if (!openMatch) {
       i += 1;
       continue;
     }
+    const fenceLength = openMatch[1].length;
     let close = -1;
     for (let j = i + 1; j < lines.length; j += 1) {
-      if (/^\s*```\s*$/.test(lines[j])) {
+      const closeMatch = /^\s*(`{3,})\s*$/.exec(lines[j]);
+      if (closeMatch && closeMatch[1].length >= fenceLength) {
         close = j;
         break;
       }
@@ -940,7 +950,12 @@ function buildClipOutlineItemDom(plugin, block, file) {
   self.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
-    plugin.openEditorAtHeading(file, Math.max(0, block.openLine));
+    // 跳到标题行（打开围栏的下一行），并滚动到视口中心偏上
+    plugin.openEditorAtHeading(
+      file,
+      Math.max(0, block.openLine + 1),
+      0.3
+    );
   });
   item.addEventListener("dragstart", (event) => {
     if (!event.dataTransfer) return;
@@ -1204,6 +1219,25 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
 
     this.registerDomEvent(document, "contextmenu", (event) =>
       this.onOutlineContextMenu(event)
+    );
+
+    // 大纲页点条目跳转后，补一次块长提示刷新（兜底）。
+    // 用捕获阶段委托，即使条目内部阻止冒泡也能收到；只在点到大纲条目时执行，
+    // 平时不挂高频监听，自然刷新仍保持原来的慢节奏。
+    const outlineJumpHandler = (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target) return;
+      const outlineEl = target.closest(
+        '.workspace-leaf-content[data-type="outline"]'
+      );
+      if (!outlineEl) return;
+      const itemSelf = target.closest(".tree-item-self");
+      if (!itemSelf || !outlineEl.contains(itemSelf)) return;
+      this.scheduleOutlineLenHint();
+    };
+    document.addEventListener("click", outlineJumpHandler, true);
+    this.register(() =>
+      document.removeEventListener("click", outlineJumpHandler, true)
     );
 
     this.outlineStampObserver = new MutationObserver(() => {
@@ -3819,13 +3853,19 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
         .split("\n");
       const start = Math.max(0, Math.min(openLine, lines.length - 1));
       let end = closeLine >= 0 && closeLine < lines.length ? closeLine : start;
-      if (!/^\s*```\s*clip\b.*$/.test(lines[start])) {
+      const openMatch = /^\s*(`{3,})\s*clip\b.*$/.exec(lines[start]);
+      if (!openMatch) {
         new Notice("该折叠块已不存在，请刷新大纲后重试。");
         return;
       }
-      if (end <= start || !/^\s*```\s*$/.test(lines[end])) {
+      const fenceLength = openMatch[1].length;
+      const isClose = (line) => {
+        const match = /^\s*(`{3,})\s*$/.exec(line);
+        return !!match && match[1].length >= fenceLength;
+      };
+      if (end <= start || !isClose(lines[end])) {
         end = start + 1;
-        while (end < lines.length && !/^\s*```\s*$/.test(lines[end])) {
+        while (end < lines.length && !isClose(lines[end])) {
           end += 1;
         }
       }
@@ -3852,15 +3892,21 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     try {
       const lines = editor.getValue().replace(/\r\n?/g, "\n").split("\n");
       const start = Math.max(0, Math.min(fromLine, lines.length - 1));
-      if (!/^\s*```\s*clip\b.*$/.test(lines[start])) {
+      const openMatch = /^\s*(`{3,})\s*clip\b.*$/.exec(lines[start]);
+      if (!openMatch) {
         new Notice("折叠块位置已变化，请先刷新大纲再拖动。");
         return;
       }
+      const fenceLength = openMatch[1].length;
+      const isClose = (line) => {
+        const match = /^\s*(`{3,})\s*$/.exec(line);
+        return !!match && match[1].length >= fenceLength;
+      };
       let end =
         closeLine >= 0 && closeLine < lines.length ? closeLine : start;
-      if (!/^\s*```\s*$/.test(lines[end])) {
+      if (!isClose(lines[end])) {
         end = start + 1;
-        while (end < lines.length && !/^\s*```\s*$/.test(lines[end])) {
+        while (end < lines.length && !isClose(lines[end])) {
           end += 1;
         }
       }
@@ -4021,16 +4067,25 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     }, 250);
   }
 
-  async openEditorAtHeading(file, line) {
+  /**
+   * 打开文件并把光标放到指定行。scrollBias 传 0~1 时，目标行滚动到视口该比例高度处
+   * （0.3 = 中心偏上）；不传则维持 CodeMirror 默认滚动。
+   */
+  async openEditorAtHeading(file, line, scrollBias = null) {
     try {
-      let leaf = this.app.workspace
+      const matching = this.app.workspace
         .getLeavesOfType("markdown")
-        .find(
+        .filter(
           (candidate) =>
             candidate.view instanceof MarkdownView &&
             candidate.view.file &&
             candidate.view.file.path === file.path
         );
+      // 优先选正在显示（有布局尺寸）的那个标签页，避免聚焦到隐藏的分栏
+      let leaf =
+        matching.find(
+          (candidate) => candidate.view.containerEl.clientWidth > 0
+        ) || matching[0];
       if (!leaf) {
         leaf = this.app.workspace.getLeaf("tab");
         await leaf.openFile(file);
@@ -4041,6 +4096,35 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
         return { editor: null, view: null };
       }
       view.editor.setCursor({ line: Math.max(0, line), ch: 0 });
+      if (typeof scrollBias === "number") {
+        const cm = view.editor.cm;
+        if (cm && cm.scrollDOM) {
+          // 稍等让编辑器完成测量后再滚动（用定时器，窗口无焦点时 rAF 会暂停）
+          await new Promise((resolve) =>
+            setTimeout(resolve, 60)
+          );
+          const doc = cm.state.doc;
+          const pos = doc.line(Math.min(Math.max(line, 0) + 1, doc.lines)).from;
+          const blockTop = cm.lineBlockAt(pos).top;
+          const bias = Math.min(1, Math.max(0, scrollBias));
+          cm.scrollDOM.scrollTop = Math.max(
+            0,
+            blockTop - cm.scrollDOM.clientHeight * bias
+          );
+          // 第一跳基于块估算坐标，可能有偏差；等布局稳定后按实测坐标校正一次
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          const rect = cm.coordsAtPos(pos);
+          if (rect && cm.scrollDOM.clientHeight > 0) {
+            const scrollerTop = cm.scrollDOM.getBoundingClientRect().top;
+            const current = rect.top - scrollerTop;
+            const wanted = cm.scrollDOM.clientHeight * bias;
+            cm.scrollDOM.scrollTop = Math.max(
+              0,
+              cm.scrollDOM.scrollTop + (current - wanted)
+            );
+          }
+        }
+      }
       return { editor: view.editor, view };
     } catch (error) {
       console.error("[valar-style-enhancement] 打开标题所在笔记失败", error);
@@ -5088,10 +5172,19 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
         new Notice("剪贴板里没有纯文本。");
         return;
       }
-      // 包成 clip 代码块：渲染层会把首个非空行当标题、其后最多 3 行当预览，
-      // 所以这里不需要裁剪内容，原样包裹即可。
+      // 包成 clip 代码块：渲染层会把首个非空行当标题、其后最多 3 行当预览。
+      // 若剪贴板里本身有 ``` 围栏（比如贴的是别的代码块），外层围栏要更长，
+      // 否则内层的闭合行会提前收口，其余内容泄漏成正文。
+      let maxFence = 0;
+      for (const line of text.split("\n")) {
+        const match = /^\s*(`{3,})/.exec(line);
+        if (match && match[1].length > maxFence) {
+          maxFence = match[1].length;
+        }
+      }
+      const fence = "`".repeat(Math.max(3, maxFence + 1));
       const block =
-        "```clip\n" + text + (text.endsWith("\n") ? "" : "\n") + "```\n";
+        `${fence}clip\n` + text + (text.endsWith("\n") ? "" : "\n") + `${fence}\n`;
       editor.replaceRange(block, editor.getCursor());
     } catch (error) {
       console.error("[valar-style-enhancement] 粘贴=文本：折叠块失败", error);
