@@ -221,19 +221,35 @@ body.theme-light {
   background: var(--valar-phenology-divider);
 }
 
-/* 设置页：分区标题 + 占用标记 */
+/* 设置页：分区标题 + 占用标记；主开关并入标题行，关闭时正文折叠 */
 .valar-section-heading {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
   margin: 28px 0 14px;
+}
+
+.valar-section-heading-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
 }
 
 .valar-section-heading h3 {
   margin: 0;
   font-size: 1.4em;
   line-height: 1.25;
+}
+
+.valar-section-toggle {
+  margin-left: auto;
+  flex: none;
+  display: flex;
+  align-items: center;
 }
 
 .valar-section-tag {
@@ -246,6 +262,22 @@ body.theme-light {
   border: 1px solid var(--background-modifier-border);
   border-radius: 999px;
   white-space: nowrap;
+}
+
+.valar-section-body {
+  margin: 0 0 10px;
+}
+
+.valar-section-desc {
+  margin: 0 0 10px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+
+.valar-section-collapsed {
+  display: none;
 }
 
 /* K：引用格式整理 —— 折叠块（clip 代码块）渲染样式（自局部分享迁入） */

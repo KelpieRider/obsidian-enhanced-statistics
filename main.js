@@ -257,8 +257,11 @@
  *   同时在 saveSettings 里确认是否要补触发刷新，并回到本目录登记该子功能/设置键。
  * - 已知遗留：data.json 里存有 jdCheckDepth，代码中没有使用，后续勿再引用。
  * - 版本号在 manifest.json 的 version 字段维护。
+ * - 设置页分区：子功能主开关放在标题行右侧（addSectionHeading 第三参数 toggleSpec），
+ *   开关关闭时正文（说明 + 受控子设置）折叠，只剩标题名和开关；不受主开关控制的
+ *   独立设置（A 模式切换、E 子项数、K 折叠块）不放进正文容器，保持常显。
  */
-const { MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, FuzzySuggestModal, Menu, Modal, setIcon, editorInfoField, editorLivePreviewField } = require("obsidian");
+const { MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, FuzzySuggestModal, Menu, Modal, setIcon, ToggleComponent, editorInfoField, editorLivePreviewField } = require("obsidian");
 const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/view");
 const { RangeSet, RangeSetBuilder, StateField } = require("@codemirror/state");
 
@@ -6743,12 +6746,32 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
     this.plugin = plugin;
   }
 
-  addSectionHeading(text, tags) {
+  /**
+   * 设置页分区标题。传 toggleSpec 时在标题行右侧放主开关，并返回可折叠的正文容器：
+   * 主开关关闭时正文（说明文字 + 受控子设置）整体隐藏，只剩标题名和开关。
+   */
+  addSectionHeading(text, tags, toggleSpec) {
     const row = this.containerEl.createEl("div", { cls: "valar-section-heading" });
-    row.createEl("h3", { text });
+    const titleWrap = row.createDiv({ cls: "valar-section-heading-title" });
+    titleWrap.createEl("h3", { text });
     for (const tag of tags || []) {
-      row.createEl("span", { cls: "valar-section-tag", text: tag });
+      titleWrap.createEl("span", { cls: "valar-section-tag", text: tag });
     }
+    if (!toggleSpec) return null;
+    const holder = row.createDiv({ cls: "valar-section-toggle" });
+    new ToggleComponent(holder)
+      .setValue(toggleSpec.value)
+      .onChange(async (value) => {
+        await toggleSpec.onChange(value);
+      });
+    const body = this.containerEl.createEl("div", { cls: "valar-section-body" });
+    if (toggleSpec.desc) {
+      body.createDiv({ cls: "valar-section-desc", text: toggleSpec.desc });
+    }
+    if (!toggleSpec.value) {
+      body.addClass("valar-section-collapsed");
+    }
+    return body;
   }
 
   display() {
@@ -6776,25 +6799,19 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
           })
       );
 
-    this.addSectionHeading("〔A〕统计增强", ["状态栏文字"]);
+    const statsBody = this.addSectionHeading("〔A〕统计增强", ["状态栏文字"], {
+      value: plugin.settings.statisticsEnabled,
+      desc: "总开关。开启后在右下角状态栏显示当前笔记的字数、字符数和 1~5 级标题数；点击字数部分可在「精确字数 / 千字」间切换，点击「入链」部分打开反向链接面板。关闭后不再显示这些统计。",
+      onChange: async (value) => {
+        plugin.settings.statisticsEnabled = value;
+        await plugin.saveSettings();
+        this.display();
+      },
+    });
 
-    const statsEnabled = plugin.settings.statisticsEnabled;
-    const statsSubDisabled = !statsEnabled;
+    const statsSubDisabled = !plugin.settings.statisticsEnabled;
 
-    new Setting(containerEl)
-      .setName("启用统计增强")
-      .setDesc("总开关。开启后在右下角状态栏显示当前笔记的字数、字符数和 1~5 级标题数；点击字数部分可在「精确字数 / 千字」间切换，点击「入链」部分打开反向链接面板。关闭后不再显示这些统计，下面的选项会变淡停用。")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(statsEnabled)
-          .onChange(async (value) => {
-            plugin.settings.statisticsEnabled = value;
-            await plugin.saveSettings();
-            this.display();
-          })
-      );
-
-    const headingStatsSetting = new Setting(containerEl)
+    const headingStatsSetting = new Setting(statsBody)
       .setName("标题数量统计")
       .setDesc("在状态栏额外显示当前笔记的 1~5 级标题数量（形如 2/3/1）。关闭后不扫描标题。")
       .addToggle((toggle) =>
@@ -6808,7 +6825,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     headingStatsSetting.settingEl.classList.toggle("valar-setting-faded", statsSubDisabled);
 
-    const backlinksSegmentSetting = new Setting(containerEl)
+    const backlinksSegmentSetting = new Setting(statsBody)
       .setName("状态栏入链按钮")
       .setDesc("在状态栏统计文字后显示「入链 n」（n 为指向当前笔记的反向链接数），点击打开反向链接面板；不影响字数显示。")
       .addToggle((toggle) =>
@@ -6822,7 +6839,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     backlinksSegmentSetting.settingEl.classList.toggle("valar-setting-faded", statsSubDisabled);
 
-    const displayModeSetting = new Setting(containerEl)
+    const displayModeSetting = new Setting(statsBody)
       .setName("显示方式")
       .setDesc("选择状态栏数字格式：精确字数，或「千字」估算（如 1.2千）。也可直接点击状态栏切换。")
       .addDropdown((dropdown) =>
@@ -6840,7 +6857,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     let draftRefreshSeconds = plugin.settings.refreshSeconds;
 
-    const refreshSetting = new Setting(containerEl)
+    const refreshSetting = new Setting(statsBody)
       .setName("刷新时间（秒）")
       .setDesc("统计刷新间隔（1~3600 秒）。编辑时只做标记、不立即重算，到间隔后才更新，大文件更流畅。改完点「应用」。")
       .addText((text) =>
@@ -6867,7 +6884,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     refreshSetting.settingEl.classList.toggle("valar-setting-faded", statsSubDisabled);
 
-    const underlineSetting = new Setting(containerEl)
+    const underlineSetting = new Setting(statsBody)
       .setName("超限红色下划线")
       .setDesc("开启后，满足任一条件时给状态栏统计文字加红色下划线：词数超过 8 万、字符数超过 12 万，或标题总数超过 70。")
       .addToggle((toggle) =>
@@ -6893,27 +6910,21 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
           })
       );
 
-    this.addSectionHeading("〔B〕文件目录换行增强", ["名称换行"]);
+    const wrapBody = this.addSectionHeading("〔B〕文件目录换行增强", ["名称换行"], {
+      value: plugin.settings.fileExplorerWrap,
+      desc: "总开关。开启后，文件列表里的长文件名/文件夹名会换行显示完整内容，不再被省略号截断；关闭则恢复单行省略。",
+      onChange: async (value) => {
+        plugin.settings.fileExplorerWrap = value;
+        await plugin.saveSettings();
+        this.display();
+      },
+    });
 
-    const wrapEnabled = plugin.settings.fileExplorerWrap;
-    const wrapSubDisabled = !wrapEnabled;
-
-    new Setting(containerEl)
-      .setName("启用文件目录换行增强")
-      .setDesc("总开关。开启后，文件列表里的长文件名/文件夹名会换行显示完整内容，不再被省略号截断；关闭则恢复单行省略。")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(wrapEnabled)
-          .onChange(async (value) => {
-            plugin.settings.fileExplorerWrap = value;
-            await plugin.saveSettings();
-            this.display();
-          })
-      );
+    const wrapSubDisabled = !plugin.settings.fileExplorerWrap;
 
     let draftWrapMinChars = plugin.settings.wrapMinChars;
 
-    const wrapMinSetting = new Setting(containerEl)
+    const wrapMinSetting = new Setting(wrapBody)
       .setName("换行最小字符数")
       .setDesc("文件名超过这个字符数才允许换行，不超过则保持单行。数值越大越少换行。改完点「应用」。")
       .addText((text) =>
@@ -6941,7 +6952,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     wrapMinSetting.settingEl.classList.toggle("valar-setting-faded", wrapSubDisabled);
 
-    const wrapOnEditSetting = new Setting(containerEl)
+    const wrapOnEditSetting = new Setting(wrapBody)
       .setName("重命名时也换行")
       .setDesc("开启后，重命名文件/文件夹时输入框也能多行显示，方便看清完整长名称。")
       .addToggle((toggle) =>
@@ -6955,25 +6966,23 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     wrapOnEditSetting.settingEl.classList.toggle("valar-setting-faded", wrapSubDisabled);
 
-    this.addSectionHeading("〔D〕标题区块+大纲页面增强", ["大纲渲染", "命令"]);
+    const sectionBody = this.addSectionHeading(
+      "〔D〕标题区块+大纲页面增强",
+      ["大纲渲染", "命令"],
+      {
+        value: plugin.settings.sectionMoverEnabled,
+        desc: "总开关。开启后接管官方「笔记重组」，提供七个命令：笔记合并到顶部/尾部、所选内容移动到顶部/尾部、所选内容新建文件、当前章节移动到顶部/尾部。用法：文件列表右键 .md 文件可合并；编辑区选中文字右键可移动或新建文件；大纲页面右键标题可移动当前章节、直接新建文件（自动截取该标题及其下属内容，文件名取标题并去掉 # 和空格）、复制标题=文本：整页大纲、复制正文=文本：所在标题+下级、复制正文=图片：所在标题+下级（图片按手机查看宽度排版，超宽表格会挤窄折行而不是裁边）。新建文件存到当前笔记同级目录并留下链接，原处按「空行距离」留空，新文件首尾也各插入对应数量的空行；两种移动命令不留下链接，原处直接留空；「当前章节移动到顶部/尾部」允许选择本笔记自身。关闭后不再拦截官方入口（官方命令需重启 Obsidian 后恢复）。",
+        onChange: async (value) => {
+          plugin.settings.sectionMoverEnabled = value;
+          await plugin.saveSettings();
+          this.display();
+        },
+      }
+    );
 
-    const sectionMoverEnabled = plugin.settings.sectionMoverEnabled;
-    const sectionSubDisabled = !sectionMoverEnabled;
+    const sectionSubDisabled = !plugin.settings.sectionMoverEnabled;
 
-    new Setting(containerEl)
-      .setName("启用标题区块+大纲页面增强")
-      .setDesc("总开关。开启后接管官方「笔记重组」，提供七个命令：笔记合并到顶部/尾部、所选内容移动到顶部/尾部、所选内容新建文件、当前章节移动到顶部/尾部。用法：文件列表右键 .md 文件可合并；编辑区选中文字右键可移动或新建文件；大纲页面右键标题可移动当前章节、直接新建文件（自动截取该标题及其下属内容，文件名取标题并去掉 # 和空格）、复制标题=文本：整页大纲、复制正文=文本：所在标题+下级、复制正文=图片：所在标题+下级（图片按手机查看宽度排版，超宽表格会挤窄折行而不是裁边）。新建文件存到当前笔记同级目录并留下链接，原处按「空行距离」留空，新文件首尾也各插入对应数量的空行；两种移动命令不留下链接，原处直接留空；「当前章节移动到顶部/尾部」允许选择本笔记自身。关闭后不再拦截官方入口（官方命令需重启 Obsidian 后恢复）。")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(sectionMoverEnabled)
-          .onChange(async (value) => {
-            plugin.settings.sectionMoverEnabled = value;
-            await plugin.saveSettings();
-            this.display();
-          })
-      );
-
-    const blankLinesSetting = new Setting(containerEl)
+    const blankLinesSetting = new Setting(sectionBody)
       .setName("空行距离")
       .setDesc("移动内容到目标笔记顶部/尾部时，移动内容与前后内容各保留几个空行；新建文件时首尾也各插入该数量的空行（例如 3 表示上下各空 3 行）。范围 0~6，默认 3。")
       .addSlider((slider) =>
@@ -6989,7 +6998,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     blankLinesSetting.settingEl.classList.toggle("valar-setting-faded", sectionSubDisabled);
 
-    const confirmMergeSetting = new Setting(containerEl)
+    const confirmMergeSetting = new Setting(sectionBody)
       .setName("合并前确认")
       .setDesc("合并会把源笔记删除并并进目标笔记。开启后每次合并前弹确认；关闭则直接执行（误合并可用「文件恢复」找回）。")
       .addToggle((toggle) =>
@@ -7003,7 +7012,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     confirmMergeSetting.settingEl.classList.toggle("valar-setting-faded", sectionSubDisabled);
 
-    const hideOfficialSetting = new Setting(containerEl)
+    const hideOfficialSetting = new Setting(sectionBody)
       .setName("隐藏官方「笔记重组」")
       .setDesc("开启后自动隐藏官方「笔记重组」的命令和右键菜单，避免与本插件重复。两者互斥、互不依赖；如需恢复官方入口，关闭本开关后重启 Obsidian。")
       .addToggle((toggle) =>
@@ -7017,7 +7026,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     hideOfficialSetting.settingEl.classList.toggle("valar-setting-faded", sectionSubDisabled);
 
-    const outlineLenHintSetting = new Setting(containerEl)
+    const outlineLenHintSetting = new Setting(sectionBody)
       .setName("大纲块长提示")
       .setDesc("在大纲页面里，给当前聚焦标题块末尾加白色小点，表示该章节大约占几屏：1 屏内 ▪；2~3 屏 ▪▪；4~5 屏 ▪▪▪；6 屏以上 ▪▪▪▪。屏数 = 本标题下渲染行数 ÷ 每屏行数（静态估算，不做动态测量）：表格按渲染出的行计（表头 + 数据行，不含分隔行），其余按源码行计。跟随字数统计的刷新节奏更新，写文时不实时响应；切换章节时圆点立即跟随。")
       .addToggle((toggle) =>
@@ -7031,7 +7040,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     outlineLenHintSetting.settingEl.classList.toggle("valar-setting-faded", sectionSubDisabled);
 
-    const outlineScreenLinesSetting = new Setting(containerEl)
+    const outlineScreenLinesSetting = new Setting(sectionBody)
       .setName("每屏行数")
       .setDesc("静态估算用：当前章节的行数除以这个值得到屏数。范围 10~200，默认 30。")
       .addSlider((slider) =>
@@ -7053,27 +7062,25 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       sectionSubDisabled || !plugin.settings.outlineLenHintEnabled
     );
 
-    this.addSectionHeading("〔E〕派生状态+文件列表增强", ["整块颜色", "底部标签"]);
+    const folderBody = this.addSectionHeading(
+      "〔E〕派生状态+文件列表增强",
+      ["整块颜色", "底部标签"],
+      {
+        value: plugin.settings.folderMetricsEnabled,
+        desc: "总开关。开启后给文件夹加轻微凹凸，并按该文件夹「单层文件数量」上提示色。数量统计随文件新建/改名/删除事件即时刷新。",
+        onChange: async (value) => {
+          plugin.settings.folderMetricsEnabled = value;
+          await plugin.saveSettings();
+          this.display();
+        },
+      }
+    );
 
-    const folderMetricsEnabled = plugin.settings.folderMetricsEnabled;
-    const folderSubDisabled = !folderMetricsEnabled;
-
-    new Setting(containerEl)
-      .setName("启用派生状态")
-      .setDesc("总开关。开启后给文件夹加轻微凹凸，并按该文件夹「单层文件数量」上提示色。数量统计随文件新建/改名/删除事件即时刷新。")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(folderMetricsEnabled)
-          .onChange(async (value) => {
-            plugin.settings.folderMetricsEnabled = value;
-            await plugin.saveSettings();
-            this.display();
-          })
-      );
+    const folderSubDisabled = !plugin.settings.folderMetricsEnabled;
 
     let draftFolderN = plugin.settings.folderMetricsN;
     let folderNTimer = null;
-    const folderNSetting = new Setting(containerEl)
+    const folderNSetting = new Setting(folderBody)
       .setName("橙色提示起始 N")
       .setDesc("文件夹里单层文件数超过 N 时，提示色变为橙黄色。输入后自动应用。")
       .addText((text) =>
@@ -7098,7 +7105,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     let draftFolderM = plugin.settings.folderMetricsM;
     let folderMTimer = null;
-    const folderMSetting = new Setting(containerEl)
+    const folderMSetting = new Setting(folderBody)
       .setName("红色提示阈值 M")
       .setDesc("单层文件数超过 M 时变为淡红色；N+1 到 M 之间保持橙黄色。M 会自动保持大于 N。输入后自动应用。")
       .addText((text) =>
@@ -7134,22 +7141,17 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
           })
       );
 
-    this.addSectionHeading("〔F〕局部分享", ["复制"]);
+    const shareBody = this.addSectionHeading("〔F〕局部分享", ["复制"], {
+      value: plugin.settings.shareEnabled,
+      desc: "总开关。开启后：光标在表格里右键 →「复制表格为图片」；K 的折叠块也依赖本开关（本开关关闭时折叠块停用）。本功能依赖 D，D 关闭时整体停用。大纲页面的复制命令（复制标题=文本：整页大纲 / 复制正文=文本：所在标题+下级 / 复制正文=图片：所在标题+下级）在 D 的大纲右键菜单里。",
+      onChange: async (value) => {
+        plugin.settings.shareEnabled = value;
+        await plugin.saveSettings();
+        this.display();
+      },
+    });
 
-    const shareSetting = new Setting(containerEl)
-      .setName("启用局部分享")
-      .setDesc("总开关。开启后：光标在表格里右键 →「复制表格为图片」；K 的折叠块也依赖本开关（本开关关闭时折叠块停用）。本功能依赖 D，D 关闭时整体停用。大纲页面的复制命令（复制标题=文本：整页大纲 / 复制正文=文本：所在标题+下级 / 复制正文=图片：所在标题+下级）在 D 的大纲右键菜单里。")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(plugin.settings.shareEnabled)
-          .onChange(async (value) => {
-            plugin.settings.shareEnabled = value;
-            await plugin.saveSettings();
-          })
-      );
-    shareSetting.settingEl.classList.toggle("valar-setting-faded", sectionSubDisabled);
-
-    const imageWidthSetting = new Setting(containerEl)
+    const imageWidthSetting = new Setting(shareBody)
       .setName("正文图片宽度")
       .setDesc("「复制正文=图片」生成的图片宽度（像素），默认 380 为手机查看宽度。图片高度受限，生成结果最大 10MB，超过会取消复制。")
       .addSlider((slider) =>
@@ -7164,25 +7166,19 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     imageWidthSetting.settingEl.classList.toggle("valar-setting-faded", sectionSubDisabled);
 
-    this.addSectionHeading("〔G〕JD编号检查", ["整块虚线"]);
+    const jdBody = this.addSectionHeading("〔G〕JD编号检查", ["整块虚线"], {
+      value: plugin.settings.jdCheckEnabled,
+      desc: "总开关。只检查根目录及根目录下一层的文件名：必须以两位编号开头，且与所在顶层文件夹的两位编号一致（根目录文件只需两位编号开头）。合法格式：XX@@NN_名称（NN 为 00~99，后可跟一位大写字母，如 41A）或 XX_名称。不合规时文件名下出现橙色虚线下划线；纯提示，不改名、不改内容。文件新建/改名/删除会即时复查，全局刷新器每 5~30 分钟再做一次全量兜底。",
+      onChange: async (value) => {
+        plugin.settings.jdCheckEnabled = value;
+        await plugin.saveSettings();
+        this.display();
+      },
+    });
 
-    const jdEnabled = plugin.settings.jdCheckEnabled;
-    const jdSubDisabled = !jdEnabled;
+    const jdSubDisabled = !plugin.settings.jdCheckEnabled;
 
-    new Setting(containerEl)
-      .setName("启用 JD 编号检查")
-      .setDesc("总开关。只检查根目录及根目录下一层的文件名：必须以两位编号开头，且与所在顶层文件夹的两位编号一致（根目录文件只需两位编号开头）。合法格式：`XX@@NN_名称`（NN 为 00~99，后可跟一位大写字母，如 `41A`）或 `XX_名称`。不合规时文件名下出现橙色虚线下划线；纯提示，不改名、不改内容。文件新建/改名/删除会即时复查，全局刷新器每 5~30 分钟再做一次全量兜底。")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(jdEnabled)
-          .onChange(async (value) => {
-            plugin.settings.jdCheckEnabled = value;
-            await plugin.saveSettings();
-            this.display();
-          })
-      );
-
-    const jdRegionOnlySetting = new Setting(containerEl)
+    const jdRegionOnlySetting = new Setting(jdBody)
       .setName("仅检查数字区")
       .setDesc("开启后，根目录下一层只检查「以两位数字开头」的顶层文件夹里的文件；关闭则检查所有顶层文件夹里的文件。隐藏目录始终跳过；根目录下的文件始终检查。")
       .addToggle((toggle) =>
@@ -7196,27 +7192,21 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     jdRegionOnlySetting.settingEl.classList.toggle("valar-setting-faded", jdSubDisabled);
 
-    this.addSectionHeading("〔H〕文件夹物候", ["底部竖条"]);
+    const phenologyBody = this.addSectionHeading("〔H〕文件夹物候", ["底部竖条"], {
+      value: plugin.settings.phenologyEnabled,
+      desc: "总开关。只对根目录下的文件夹生效：文件夹尾部显示一条竖条，整条颜色表示「近期编辑热度」（越绿越热）；Growth 为真时竖条中央叠加一条深色分割线。只统计单层直接文件，不改文件。热度由全局刷新器每 5~30 分钟重算一次（默认 5 分钟），竖条本身随文件列表事件即时更新。",
+      onChange: async (value) => {
+        plugin.settings.phenologyEnabled = value;
+        await plugin.saveSettings();
+        this.display();
+      },
+    });
 
-    const phenologyEnabled = plugin.settings.phenologyEnabled;
-    const phenologySubDisabled = !phenologyEnabled;
-
-    new Setting(containerEl)
-      .setName("启用文件夹物候")
-      .setDesc("总开关。只对根目录下的文件夹生效：文件夹尾部显示一条竖条，整条颜色表示「近期编辑热度」（越绿越热）；Growth 为真时竖条中央叠加一条深色分割线。只统计单层直接文件，不改文件。热度由全局刷新器每 5~30 分钟重算一次（默认 5 分钟），竖条本身随文件列表事件即时更新。")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(phenologyEnabled)
-          .onChange(async (value) => {
-            plugin.settings.phenologyEnabled = value;
-            await plugin.saveSettings();
-            this.display();
-          })
-      );
+    const phenologySubDisabled = !plugin.settings.phenologyEnabled;
 
     let draftGrowthN = plugin.settings.phenologyGrowthN;
 
-    const growthNSetting = new Setting(containerEl)
+    const growthNSetting = new Setting(phenologyBody)
       .setName("Growth 窗口 N（天）")
       .setDesc("正整数，默认 30。文件夹里只要有任一直接文件的创建时间（ctime）距今不足 N 天，Growth 即为真（竖条出现分割线）。注意：同盘移动文件不改变创建时间，所以移动不算 growth。改完点「应用」。")
       .addText((text) =>
@@ -7247,7 +7237,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     let draftHeatN = plugin.settings.phenologyHeatN;
 
-    const heatNSetting = new Setting(containerEl)
+    const heatNSetting = new Setting(phenologyBody)
       .setName("Heat 窗口 N（天）")
       .setDesc("正整数，默认 30。按每个直接文件「最后修改距今 d 天」计分：d<N/2 记 3，N/2≤d<N 记 1，d≥N 记 0（N/2 向下取整）；再除以文件数归一化，映射成 5 档绿色。改完点「应用」。")
       .addText((text) =>
@@ -7276,26 +7266,20 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     heatNSetting.settingEl.classList.toggle("valar-setting-faded", phenologySubDisabled);
 
-    this.addSectionHeading("〔I〕标签页统一", ["标签页", "自动排序"]);
+    const tabBody = this.addSectionHeading("〔I〕标签页统一", ["标签页", "自动排序"], {
+      value: plugin.settings.tabUnificationEnabled,
+      desc: "总开关。开启后接管文件列表、搜索页、反链/出链等面板的文件条目，以及笔记内 [[链接]] 和 markdown 内部链接的左键/中键点击（按下方 A/B 状态决定习惯），并把标签页统一为固定宽度、可多行排列，支持按 JD 编号自动排序（见下方开关）。打开的文件如果已经有标签页，会直接聚焦原有标签页而不是新开一个（去重只在打开动作时检查一次，不做后台刷新）。",
+      onChange: async (value) => {
+        plugin.settings.tabUnificationEnabled = value;
+        await plugin.saveSettings();
+        this.display();
+      },
+    });
 
-    const tabUnificationEnabled = plugin.settings.tabUnificationEnabled;
-    const tabSubDisabled = !tabUnificationEnabled;
-
-    new Setting(containerEl)
-      .setName("启用标签页统一")
-      .setDesc("总开关。开启后接管文件列表、搜索页、反链/出链等面板的文件条目，以及笔记内 [[链接]] 和 markdown 内部链接的左键/中键点击（按下方 A/B 状态决定习惯），并把标签页统一为固定宽度、可多行排列，支持按 JD 编号自动排序（见下方开关）。打开的文件如果已经有标签页，会直接聚焦原有标签页而不是新开一个（去重只在打开动作时检查一次，不做后台刷新）。")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(tabUnificationEnabled)
-          .onChange(async (value) => {
-            plugin.settings.tabUnificationEnabled = value;
-            await plugin.saveSettings();
-            this.display();
-          })
-      );
+    const tabSubDisabled = !plugin.settings.tabUnificationEnabled;
 
     const autoSortDisabled = tabSubDisabled || !plugin.settings.jdCheckEnabled;
-    const autoSortSetting = new Setting(containerEl)
+    const autoSortSetting = new Setting(tabBody)
       .setName("JD 标签页自动排序")
       .setDesc("依赖「G JD编号检查」。开启后，标签页名通过 JD 检查的（XX@@NN_名称 / XX_名称，编号与所在顶层文件夹一致）按名称自动排到前部，未通过的按原顺序排在后部；通过检查的标签页文字呈略暖的白色，与普通白色略有区别。新打开的标签页会自动参与排序，插件启动时还会对已有标签页做一次补排序扫描。")
       .addToggle((toggle) =>
@@ -7309,7 +7293,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     autoSortSetting.settingEl.classList.toggle("valar-setting-faded", autoSortDisabled);
 
-    const modeSetting = new Setting(containerEl)
+    const modeSetting = new Setting(tabBody)
       .setName("打开习惯（A/B）")
       .setDesc("A：左键 = 进入已有/复用当前标签页，中键 = 新建标签页；B 反过来：左键 = 新建，中键 = 复用。点击右侧按钮在 A/B 间切换。Obsidian 默认是方案 A。")
       .addButton((button) =>
@@ -7325,7 +7309,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     modeSetting.settingEl.classList.toggle("valar-setting-faded", tabSubDisabled);
 
-    const maxRowsSetting = new Setting(containerEl)
+    const maxRowsSetting = new Setting(tabBody)
       .setName("最大行数")
       .setDesc("标签页栏最多排几行（1~3，默认 1）。容量自动按「单行能放几个 × 行数」计算，不单独设数量上限。")
       .addDropdown((dropdown) =>
@@ -7342,7 +7326,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     maxRowsSetting.settingEl.classList.toggle("valar-setting-faded", tabSubDisabled);
 
-    const tabWidthSetting = new Setting(containerEl)
+    const tabWidthSetting = new Setting(tabBody)
       .setName("标签宽度（双字符宽）")
       .setDesc("每个标签的固定宽度 = 该数值 ×「两个全角字符」的宽度。范围 4~20，默认 6；会随你的字体大小自动缩放。容量 = 可用宽度 ÷ 标签宽度（向下取整）再乘最大行数。")
       .addSlider((slider) =>
@@ -7358,34 +7342,25 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     tabWidthSetting.settingEl.classList.toggle("valar-setting-faded", tabSubDisabled);
 
-    this.addSectionHeading("〔J〕按钮样式调整", ["窗口按钮", "右上角空间"]);
+    this.addSectionHeading("〔J〕按钮样式调整", ["窗口按钮", "右上角空间"], {
+      value: plugin.settings.buttonStyleEnabled,
+      desc: "总开关。把右上角窗口按钮改成「细条（最小化）+ 方形斜切（左上放大 / 右下关闭）」形态，并强化浮雕；去掉按钮的悬浮气泡；最小化换成带横线的向下箭头。仅 Windows 生效。",
+      onChange: async (value) => {
+        plugin.settings.buttonStyleEnabled = value;
+        await plugin.saveSettings();
+        this.display();
+      },
+    });
 
-    new Setting(containerEl)
-      .setName("启用按钮样式调整")
-      .setDesc("总开关。把右上角窗口按钮改成「细条（最小化）+ 方形斜切（左上放大 / 右下关闭）」形态，并强化浮雕；去掉按钮的悬浮气泡；最小化换成带横线的向下箭头。仅 Windows 生效。")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(plugin.settings.buttonStyleEnabled)
-          .onChange(async (value) => {
-            plugin.settings.buttonStyleEnabled = value;
-            await plugin.saveSettings();
-            this.display();
-          })
-      );
-
-    this.addSectionHeading("〔K〕引用格式整理", ["引用符号", "折叠块"]);
-
-    new Setting(containerEl)
-      .setName("启用引用格式整理")
-      .setDesc("总开关。命令与正文右键「引用整理」会自动判断：未全部引用时，整理成单行并补上 >；已全部引用时，合并成一行 >，但保留结尾的空引用行。空行忽略，未选中时处理整篇文档。")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(plugin.settings.quoteFormatEnabled)
-          .onChange(async (value) => {
-            plugin.settings.quoteFormatEnabled = value;
-            await plugin.saveSettings();
-          })
-      );
+    this.addSectionHeading("〔K〕引用格式整理", ["引用符号", "折叠块"], {
+      value: plugin.settings.quoteFormatEnabled,
+      desc: "总开关。命令与正文右键「引用整理」会自动判断：未全部引用时，整理成单行并补上 >；已全部引用时，合并成一行 >，但保留结尾的空引用行。空行忽略，未选中时处理整篇文档。",
+      onChange: async (value) => {
+        plugin.settings.quoteFormatEnabled = value;
+        await plugin.saveSettings();
+        this.display();
+      },
+    });
 
     const clipSubDisabled = sectionSubDisabled || !plugin.settings.shareEnabled;
     const clipBlockSetting = new Setting(containerEl)
