@@ -4,7 +4,7 @@
  * 文件分工：main.js（逻辑 + 设置页）、styles.css（静态样式 + 部分功能样式）、data.json（设置持久化）。
  *
  * ─────────────────────────────────────────────
- * 功能目录 A~K（最后整理 2026-12-28）
+ * 功能目录 A~L（最后整理 2026-12-31）
  * 规则：每次改动任何一个子功能（增删、改行为、改设置项）后，必须同步更新本目录，
  *       并把上面日期改成改动当天，方便下次阅读检查时对照。
  * ─────────────────────────────────────────────
@@ -55,7 +55,11 @@
  *         大纲中的折叠块条目另有专属右键菜单（复制正文=文本：折叠块、复制文件地址、
  *         展开：折叠块/折叠：折叠块），折叠块本身归 K（见 K 条目）；
  *         大纲页视觉：标题按 1~6 级着色、当前聚焦标题高亮 + 左侧白条、子树缩进线 accent 色；
- *         「大纲块长提示」在聚焦标题尾部加 ▪ 圆点估算屏数。
+ *         「大纲块长提示」在聚焦标题行加小方块圆点估算屏数：封顶 4 个，
+ *         按「每行最多 2 个」折成两行骰子式排布（3 个 = 上 2 下 1），
+ *         点间 2px 松弛间距、点 4px，
+ *         整体贴到面板内容区右缘并避开滚动条（按条目与滚动容器实测坐标算负偏移，
+ *         滚动时 rAF 重贴；CSS + 创建时内联样式双保险）。
  *   实现：sm* 文本工具（smFindSection / smComputeCodeMask 等）+ NotePickerModal；
  *         performMerge / performMoveSelection / performMoveHeading /
  *         performSelectionToNewFile / performHeadingToNewFile / moveHeadingWithinSameNote；
@@ -188,13 +192,73 @@
  *         clipStyleVersion++ 触发各编辑器重建）；copyClipBlockText（复制含围栏的完整块）。
  *   设置键：quoteFormatEnabled、clipBlockEnabled（依赖 F 的 shareEnabled，F 关闭时设置变淡）。
  *
+ * 〔L〕搜索增强
+ *   功能：（1）设置页「搜索函数速查」：把 Obsidian 搜索框内置的搜索函数逐个做成信息块
+ *         （函数名 + 操作符 + 规则说明 + 示例，点标题可折叠/展开）；
+ *         按住块拖动可调整顺序，顺序写入设置文件，但只在重新加载插件后生效（惰性：
+ *         拖动时只更新设置页显示 + 写 data.json，不触发全局刷新，不占性能）。
+ *         （2）新搜索函数 heading:（列表里的「仅搜标题」块）：Obsidian 原生的 section:
+ *         只搜两个标题之间的正文、不搜标题本身，这里补一个「只搜标题」的函数：
+ *         在搜索框敲 heading:词 / heading:(词 词) / -heading:词，插件把它翻译成
+ *         「行首 1~6 个 # 后断言关键词」的正则再交给搜索，输入框仍显示原始写法；
+ *         多词要求出现在同一标题行。命令「搜索=标题」（正文右键有选中文字时也出现）
+ *         保留作快捷入口：选中词 / 光标词（都没有则弹窗输入）直接打开这个搜索。
+ *   实现：SEARCH_FN_ITEMS（条目数据：id/title/op/desc/example）；
+ *         buildSearchFnDom / renderSearchFnList / moveSearchFnInList（纯 DOM 重排）；
+ *         saveSearchFnOrder（轻量保存：只写 data.json，不跑 saveSettings 的全局刷新）；
+ *         HTML5 拖拽（draggable + dragover/drop，落点取各块中点最近的块，同大纲折叠块拖动方式）。
+ *         搜索=标题：escapeRegExp + buildHeadingRegex / buildHeadingSearchQuery →
+ *         splitSearchQueryTokens（顶层空白切词元，括号/引号内不切）→
+ *         translateHeadingQuery（heading: 词元翻译成正则）→
+ *         hookSearchHeadingInView / refreshSearchHeadingHooks（覆盖搜索输入组件的实例
+ *         getValue 做翻译，view.getQuery 仍返回原始值，最近搜索也存原始写法；
+ *         搜索叶子动态创建，layout-change 时补挂，卸载时恢复原始方法）→
+ *         wordAtCursor（CodeMirror 取光标词）→ runHeadingSearch（优先核心搜索插件的
+ *         openGlobalSearch，失败退回已打开的搜索叶子 setQuery）；
+ *         HeadingSearchModal（无词可用时的输入弹窗）。
+ *         （3）「搜索选项」：官方搜索建议弹层打开时，把打钩加入的搜索函数（按排序后的
+ *         顺序；默认前六个打钩，默认排序跟随原版：path/file/tag/line/section/[property]）
+ *         接管官方同名组：隐藏官方「搜索选项」组与其操作符行（搜索历史组保留），
+ *         把打钩项按用户排序渲染到同一位置，组名与说明跟随官方中文（组标题
+ *         「搜索选项」+ ⓘ 图标跳帮助页）；条目照抄官方结构（suggestion-item.mod-complex），
+ *         外观交互与原版一致；
+ *         点击一行把对应写法（SEARCH_FN_ITEMS 的 insert，$0 为光标位）插入输入框并
+ *         触发搜索；设置页每个函数块左侧可打钩加入，未打钩的块变淡、不参与拖动排序。
+ *         实现：getSelectedSearchFnItems（按 searchFnOrder 取打钩项）→
+ *         searchSuggestBodyObserver（body MutationObserver 捕获官方弹层挂载）→
+ *         attachSearchOptionsToContainer（注入 + 给容器挂内容观察器）→
+ *         injectSearchOptions（渲染组与条目；输入框非空、未聚焦或没打钩时不注入）→
+ *         findEmptyFocusedSearchInput（定位聚焦且为空的搜索输入框）→
+ *         insertSearchFnTemplate（插入模板并 dispatch input）→
+ *         saveSearchFnSelection（轻量保存 + refreshSearchOptionsPopovers 重建弹出内容）。
+ *         官方弹层容器是复用的：输入后清空会重绘列表但不再触发 body 挂载事件，所以
+ *         每个容器额外挂一个内容观察器，官方重绘且输入框仍为空时补注入
+ *         （组已存在则跳过，防止自触发循环）；hideOfficialSearchOptions（隐藏官方
+ *         同名组与操作符行，遇下一个组即停，历史组保留）。
+ *   样式：styles.css 中「L：搜索增强」区块（.valar-search-fn-*、.valar-heading-search-* 系列）。
+ *   设置键：searchFnOrder（函数 id 数组；空数组 = 默认顺序）、
+ *           searchFnSelected（打钩 id 数组；未设置 = 默认前六个）。
+ *
+ * 〔M〕样式增强
+ *   功能：「擦除：顽固渲染样式」命令（命令面板 + 正文右键，仅在有选中文字时可用/显示）：
+ *         把选中文本里的所有星号 * 与下划线 _ 删掉，其它字符一律不动。
+ *         字符级擦除、不识别成对：不对称/单边标记（如 *半边、半边*、_半截）同样删除，
+ *         不像官方「清除格式」那样按对称配对识别、容易漏掉单边残留。
+ *         官方「清除格式」（editor:clear-formatting）不递归、常残留符号，还会误伤
+ *         - 无序列表等有用样式；本命令只针对 * / _ 做彻底清理，正好覆盖官方残留。
+ *   实现：eraseStubbornRenderStyles（listSelections + getRange 逐选区清洗，
+ *         anchor/head 规范化后把 changes 合并进一次 editor.transaction，Ctrl+Z 一步撤销）→
+ *         命令 id "erase-stubborn-render-style" + editor-menu 菜单项（section erase-stubborn）。
+ *   样式：无新增（沿用右键菜单默认样式）。
+ *   设置键：无。
+ *
  * 【维护约定】
  * - 新增设置键三件套：DEFAULT_SETTINGS 加默认值 → normaliseSettings 加规范化 → 设置页 addSetting 加控件；
  *   同时在 saveSettings 里确认是否要补触发刷新，并回到本目录登记该子功能/设置键。
  * - 已知遗留：data.json 里存有 jdCheckDepth，代码中没有使用，后续勿再引用。
  * - 版本号在 manifest.json 的 version 字段维护。
  */
-const { MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, FuzzySuggestModal, Menu, setIcon, editorInfoField, editorLivePreviewField } = require("obsidian");
+const { MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, FuzzySuggestModal, Menu, Modal, setIcon, editorInfoField, editorLivePreviewField } = require("obsidian");
 const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/view");
 const { RangeSet, RangeSetBuilder, StateField } = require("@codemirror/state");
 
@@ -235,6 +299,8 @@ const DEFAULT_SETTINGS = {
   quoteFormatEnabled: true,
   clipBlockEnabled: true,
   copyImageWidth: 380,
+  searchFnOrder: [],
+  searchFnSelected: null,
 };
 
 const WRAP_STYLE_ID = "valar-nav-wrap-style";
@@ -1015,6 +1081,564 @@ function mergeClipScanSpans(spans) {
   return merged;
 }
 
+// ===== 搜索增强（L）：搜索函数速查条目 + 设置页拖动排序 =====
+
+/**
+ * Obsidian 搜索框内置「搜索函数」的说明条目。
+ * id 用于排序持久化；op 是操作符速记；desc 是规则说明；example 是用法示例。
+ * 数组顺序即默认展示顺序；用户在设置页拖动块后，顺序写回 settings.searchFnOrder。
+ */
+/** 注入组的组名、图标提示与帮助链接，跟随官方中文界面。 */
+const SEARCH_OPTION_GROUP_LABEL = "搜索选项";
+const SEARCH_OPTION_GROUP_TOOLTIP = "了解更多";
+const SEARCH_OPTION_HELP_URL = "https://help.obsidian.md/Plugins/Search";
+
+const SEARCH_FN_ITEMS = [
+  {
+    id: "path",
+    title: "路径限定 path:",
+    op: "path:文件夹",
+    desc: "只在指定路径（文件夹）里搜索，path: 后面写路径片段。只检索这个路径下的笔记。",
+    example: "path:10工作流 齿轮",
+    insert: "path:$0",
+    suggest: { name: "path:", info: "匹配文件路径" },
+  },
+  {
+    id: "file",
+    title: "文件名 file:",
+    op: "file:文件名",
+    desc: "只搜文件名、不搜正文，file: 后面写文件名片段。",
+    example: "file:物品",
+    insert: "file:$0",
+    suggest: { name: "file:", info: "匹配文件名" },
+  },
+  {
+    id: "tag",
+    title: "标签 tag:",
+    op: "tag:#标签",
+    desc: "按标签搜索。tag:#设定 会连同 #设定/人物 等子标签一起命中；写成 tag:#设定/人物 则只精确命中这一层子标签。",
+    example: "tag:#设定/人物",
+    insert: "tag:#$0",
+    suggest: { name: "tag:", info: "搜索标签" },
+  },
+  {
+    id: "line",
+    title: "行内匹配 line:",
+    op: "line:(词 词)",
+    desc: "line: 后面用括号写几个词，要求这些词出现在同一行里才命中，比全文散落命中更严格。",
+    example: "line:(时间格 切片)",
+    insert: "line:($0)",
+    suggest: { name: "line:()", info: "以行为单位搜索关键词" },
+  },
+  {
+    id: "section",
+    title: "章节匹配 section:",
+    op: "section:(标题 词)",
+    desc: "section: 后面用括号写章节标题和词：在标题原样含第一个词的章节内找后面的词。注意：它只搜两个标题之间的正文，不搜标题本身；要只搜标题请用本插件的 heading:（见下面的函数块）。",
+    example: "section:(背景 蒸汽)",
+    insert: "section:($0)",
+    suggest: { name: "section:()", info: "以章节为单位搜索关键词" },
+  },
+  {
+    id: "property",
+    title: "属性搜索 [property]",
+    op: "[属性名:值]",
+    desc: "按笔记属性搜索。写成 [属性名:值] 只匹配该属性的值；只写 [属性名] 匹配属性名本身。点击后光标落在括号中间，继续输入会自动出现属性名提示。",
+    example: "[状态: 已完成]",
+    insert: "[$0]",
+    suggest: { name: "[property]", info: "匹配笔记属性" },
+  },
+  {
+    id: "heading",
+    title: "仅搜标题 heading:（插件）",
+    op: "heading:词",
+    desc: "插件提供：只搜标题行、不搜正文。写法 heading:词 或 heading:(词 词)，多个词要求出现在同一标题行；输入后插件自动把它转成标题行正则去搜。前面加减号可以排除：-heading:词。",
+    example: "heading:(齿轮 蒸汽)",
+    insert: "heading:$0",
+    suggest: { name: "heading:", info: "匹配标题行中的关键词" },
+  },
+  {
+    id: "keyword",
+    title: "关键词（内容）",
+    op: "词 词",
+    desc: "直接输入词就是搜索正文内容。多个词用空格隔开，表示这些词都要出现（与关系），中文、数字、英文都可以直接搜。",
+    example: "齿轮 蒸汽",
+    insert: "",
+    suggest: { name: "word", info: "匹配正文关键词" },
+  },
+  {
+    id: "phrase",
+    title: "精确短语",
+    op: "\"词 词\"",
+    desc: "用英文双引号把几个词包起来，只匹配完全连在一起的原样短语，而不是散落在全文各处的单个词。",
+    example: "\"时空碎片\"",
+    insert: "\"$0\"",
+    suggest: { name: "\"phrase\"", info: "匹配完全相同的短语" },
+  },
+  {
+    id: "exclude",
+    title: "排除词",
+    op: "-词",
+    desc: "在词前面直接加一个减号（中间不留空格），表示排除：包含这个词的笔记不显示。可以连用多个排除条件。",
+    example: "齿轮 -蒸汽",
+    insert: "-$0",
+    suggest: { name: "-word", info: "排除包含该词的文件" },
+  },
+  {
+    id: "or",
+    title: "或逻辑（OR）",
+    op: "词 OR 词",
+    desc: "用大写 OR 连接两个条件，任意一个出现都命中。配合括号可以组合：先算括号里的，再算外面的。",
+    example: "(齿轮 OR 蒸汽) -铜",
+    insert: " OR $0",
+    suggest: { name: "word OR word", info: "匹配任意一个词" },
+  },
+  {
+    id: "block",
+    title: "块匹配 block:",
+    op: "block:(片段)",
+    desc: "block: 后面用括号写块内容片段，只在块引用的块里匹配。",
+    example: "block:(折叠块)",
+    insert: "block:($0)",
+    suggest: { name: "block:()", info: "匹配同一块中的关键词" },
+  },
+  {
+    id: "content",
+    title: "显式内容 content:",
+    op: "content:词",
+    desc: "content: 后面写词，跟直接输入词完全一样，只是明确表示搜正文内容。",
+    example: "content:齿轮",
+    insert: "content:$0",
+    suggest: { name: "content:", info: "匹配正文内容" },
+  },
+  {
+    id: "match-case",
+    title: "大小写 match-case: / ignore-case:",
+    op: "match-case:",
+    desc: "大小写开关要放在整个查询的最前面，对后面所有内容生效。match-case: 要求英文大小写完全一致；ignore-case: 反过来强制忽略大小写。",
+    example: "match-case:Atlas",
+    insert: "match-case:$0",
+    suggest: { name: "match-case:", info: "区分大小写" },
+  },
+  {
+    id: "regex",
+    title: "正则表达式",
+    op: "/正则/",
+    desc: "用一对正斜杠把正则表达式包起来，按正则匹配正文。正则本身按 JavaScript 正则语法书写。",
+    example: "/\\d{2}@@\\d{2}/",
+    insert: "/$0/",
+    suggest: { name: "/…/", info: "匹配正则表达式" },
+  },
+];
+
+/** 在列表 DOM 里把 draggedId 对应的块移到 targetId 块之前（before=true）或之后。 */
+function moveSearchFnInList(listEl, draggedId, targetId, before) {
+  const children = Array.from(listEl.children);
+  const dragged = children.find((node) => node.dataset.fnId === draggedId);
+  const target = children.find((node) => node.dataset.fnId === targetId);
+  if (!dragged || !target || dragged === target) return false;
+  listEl.insertBefore(dragged, before ? target : target.nextSibling);
+  return true;
+}
+
+/** 正则转义：把用户输入里的正则特殊字符变成字面量。 */
+function escapeRegExp(text) {
+  return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** 把标题关键词组拼成「只搜标题行」的正则（行首 1~6 个 # 后逐个断言词都在本行）。 */
+function buildHeadingRegex(words) {
+  const lookaheads = words
+    .map((word) => `(?=.*${escapeRegExp(word)})`)
+    .join("");
+  return `/^#{1,6} ${lookaheads}.*/`;
+}
+
+/**
+ * 把标题关键词组拼成「只搜标题行」的搜索正则。
+ * 例：「齿轮 蒸汽」→ 行首 1~6 个 # 后，逐个断言「齿轮」「蒸汽」都在本行。
+ * 多个词用空白拆开，要求同一标题行里全部出现。
+ */
+function buildHeadingSearchQuery(text) {
+  const words = String(text || "").trim().split(/\s+/).filter(Boolean);
+  return words.length === 0 ? "" : buildHeadingRegex(words);
+}
+
+/**
+ * 把搜索词按顶层空白切成词元：括号内的空白、双引号内的空白不切开。
+ * 例：path:10工作流 heading:(齿轮 蒸汽) → ["path:10工作流", "heading:(齿轮 蒸汽)"]。
+ */
+function splitSearchQueryTokens(query) {
+  const tokens = [];
+  let current = "";
+  let depth = 0;
+  let inQuote = false;
+  let escaped = false;
+  for (const char of String(query)) {
+    if (escaped) {
+      current += char;
+      escaped = false;
+      continue;
+    }
+    if (char === "\\" && inQuote) {
+      current += char;
+      escaped = true;
+      continue;
+    }
+    if (char === '"') {
+      inQuote = !inQuote;
+      current += char;
+      continue;
+    }
+    if (inQuote) {
+      current += char;
+      continue;
+    }
+    if (char === "(") {
+      depth += 1;
+      current += char;
+      continue;
+    }
+    if (char === ")") {
+      depth = Math.max(0, depth - 1);
+      current += char;
+      continue;
+    }
+    if (/\s/.test(char) && depth === 0) {
+      if (current) {
+        tokens.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += char;
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+/**
+ * 把查询里的 heading: 词元翻译成标题行正则，其余词元原样保留。
+ * 支持 heading:词、heading:(词 词)、heading:"短语" 和排除形式 -heading:词。
+ */
+function translateHeadingQuery(query) {
+  const text = String(query || "");
+  if (text.indexOf("heading:") === -1) return text;
+  const tokens = splitSearchQueryTokens(text);
+  const output = [];
+  for (const token of tokens) {
+    let negate = false;
+    let body = token;
+    if (body.startsWith("-heading:")) {
+      negate = true;
+      body = body.slice(1);
+    }
+    if (!body.startsWith("heading:")) {
+      output.push(token);
+      continue;
+    }
+    let inner = body.slice("heading:".length).trim();
+    if (inner.startsWith("(") && inner.endsWith(")")) {
+      inner = inner.slice(1, -1).trim();
+    }
+    if (inner.startsWith('"') && inner.endsWith('"')) {
+      inner = inner.slice(1, -1);
+    }
+    const words = inner.split(/\s+/).filter(Boolean);
+    if (words.length === 0) continue;
+    const regex = buildHeadingRegex(words);
+    output.push(negate ? `-${regex}` : regex);
+  }
+  return output.join(" ");
+}
+
+/** 「搜索=标题」没有词可用时的输入弹窗。 */
+class HeadingSearchModal extends Modal {
+  constructor(app, plugin) {
+    super(app);
+    this.plugin = plugin;
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.createEl("h3", { text: "搜索标题" });
+    contentEl.createEl("p", {
+      text: "输入标题里的关键词，多个词用空格隔开，要求它们出现在同一标题行。",
+      cls: "valar-heading-search-hint"
+    });
+    const input = contentEl.createEl("input", {
+      type: "text",
+      cls: "valar-heading-search-input",
+      attr: { placeholder: "例如：齿轮 蒸汽" }
+    });
+    const row = contentEl.createDiv({
+      cls: "valar-heading-search-buttons"
+    });
+    const ok = row.createEl("button", { text: "搜索" });
+    ok.addEventListener("click", () => this.submit(input.value));
+    const cancel = row.createEl("button", { text: "取消" });
+    cancel.addEventListener("click", () => this.close());
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") this.submit(input.value);
+    });
+    window.setTimeout(() => input.focus(), 60);
+  }
+
+  submit(value) {
+    const text = String(value || "").trim();
+    if (!text) return;
+    this.close();
+    void this.plugin.runHeadingSearch(text);
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
+/** 生成一个搜索函数信息块（折叠开关 + 操作符 + 规则 + 示例）。 */
+function buildSearchFnDom(definition, options) {
+  const item = document.createElement("div");
+  item.className = "valar-search-fn-item";
+  const draggable = options && options.draggable;
+  if (draggable) item.setAttribute("draggable", "true");
+  else item.classList.add("valar-search-fn-unchecked");
+  item.dataset.fnId = definition.id;
+
+  const grip = document.createElement("span");
+  grip.className = "valar-search-fn-grip";
+  if (draggable) setIcon(grip, "grip-vertical");
+
+  const main = document.createElement("div");
+  main.className = "valar-search-fn-main";
+
+  const head = document.createElement("div");
+  head.className = "valar-search-fn-head";
+  const check = document.createElement("input");
+  check.type = "checkbox";
+  check.className = "valar-search-fn-check";
+  check.checked = options ? options.checked : false;
+  check.setAttribute("aria-label", `加入搜索选项：${definition.title}`);
+  check.addEventListener("click", (event) => event.stopPropagation());
+  check.addEventListener("change", () => {
+    if (options && typeof options.onToggle === "function") {
+      options.onToggle(definition.id, check.checked);
+    }
+  });
+  const chevron = document.createElement("span");
+  chevron.className = "valar-search-fn-chevron";
+  chevron.textContent = "⌄";
+  const title = document.createElement("span");
+  title.className = "valar-search-fn-title";
+  title.textContent = definition.title;
+  const op = document.createElement("code");
+  op.className = "valar-search-fn-op";
+  op.textContent = definition.op;
+  head.append(check, chevron, title, op);
+  head.addEventListener("click", () => {
+    const collapsed = item.classList.toggle("is-collapsed");
+    chevron.textContent = collapsed ? "›" : "⌄";
+  });
+
+  const body = document.createElement("div");
+  body.className = "valar-search-fn-body";
+  const desc = document.createElement("div");
+  desc.className = "valar-search-fn-desc";
+  desc.textContent = definition.desc;
+  const example = document.createElement("div");
+  example.className = "valar-search-fn-example";
+  example.append("例：");
+  const exampleCode = document.createElement("code");
+  exampleCode.textContent = definition.example;
+  example.appendChild(exampleCode);
+  body.append(desc, example);
+
+  main.append(head, body);
+  item.append(grip, main);
+
+  if (draggable) {
+    item.addEventListener("dragstart", (event) => {
+      if (!event.dataTransfer) return;
+      event.dataTransfer.setData("text/plain", definition.id);
+      event.dataTransfer.effectAllowed = "move";
+      item.classList.add("valar-search-fn-dragging");
+    });
+    item.addEventListener("dragend", () => {
+      item.classList.remove("valar-search-fn-dragging");
+    });
+  }
+  return item;
+}
+
+/**
+ * 把搜索函数速查块渲染进 listEl：打钩的在上方按 searchFnOrder 排序并可拖动，
+ * 未打钩的在下方变淡、不参与排序；并绑定拖拽排序与打钩回调。
+ */
+function renderSearchFnList(plugin, listEl, options) {
+  listEl.empty();
+  const known = new Map(
+    SEARCH_FN_ITEMS.map((definition) => [definition.id, definition])
+  );
+  const selected = new Set(plugin.settings.searchFnSelected || []);
+  const stored = Array.isArray(plugin.settings.searchFnOrder)
+    ? plugin.settings.searchFnOrder.filter(
+        (id) => known.has(id) && selected.has(id)
+      )
+    : [];
+  const order = stored.length
+    ? stored.slice()
+    : [];
+  const checkedIds = SEARCH_FN_ITEMS.filter(
+    (definition) => selected.has(definition.id) && !order.includes(definition.id)
+  ).map((definition) => definition.id);
+  order.push(...checkedIds);
+
+  const onToggle =
+    options && typeof options.onToggle === "function"
+      ? options.onToggle
+      : null;
+  for (const id of order) {
+    const definition = known.get(id);
+    if (definition) {
+      listEl.appendChild(
+        buildSearchFnDom(definition, {
+          checked: true,
+          draggable: true,
+          onToggle
+        })
+      );
+    }
+  }
+
+  const unchecked = SEARCH_FN_ITEMS.filter(
+    (definition) => !selected.has(definition.id)
+  );
+  if (unchecked.length > 0) {
+    listEl.createDiv({
+      cls: "valar-search-fn-split",
+      text: "以下未打钩，不加入搜索选项、不参与排序"
+    });
+    for (const definition of unchecked) {
+      listEl.appendChild(
+        buildSearchFnDom(definition, {
+          checked: false,
+          draggable: false,
+          onToggle
+        })
+      );
+    }
+  }
+
+  if (!listEl.dataset.valarSearchDndBound) {
+    listEl.dataset.valarSearchDndBound = "true";
+    let draggedId = null;
+
+    const clearDropMarks = () => {
+      listEl
+        .querySelectorAll(
+          ".valar-search-fn-over-top, .valar-search-fn-over-bot, .valar-search-fn-dragging"
+        )
+        .forEach((node) =>
+          node.classList.remove(
+            "valar-search-fn-over-top",
+            "valar-search-fn-over-bot",
+            "valar-search-fn-dragging"
+          )
+        );
+    };
+
+    // 落点：指针所在的块；指针在块间空隙时取中点最近的块。
+    // 只允许落在打钩（可排序）的块上，未打钩区域不参与。
+    const findDropSpot = (event) => {
+      const selector = ".valar-search-fn-item:not(.valar-search-fn-unchecked)";
+      const direct =
+        event.target instanceof Element
+          ? event.target.closest(selector)
+          : null;
+      if (direct) {
+        const rect = direct.getBoundingClientRect();
+        return { item: direct, before: event.clientY < rect.top + rect.height / 2 };
+      }
+      const items = Array.from(listEl.querySelectorAll(selector));
+      let best = null;
+      let bestDistance = Infinity;
+      for (const candidate of items) {
+        const rect = candidate.getBoundingClientRect();
+        const distance = Math.abs(
+          event.clientY - (rect.top + rect.height / 2)
+        );
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          best = candidate;
+        }
+      }
+      if (!best) return null;
+      const rect = best.getBoundingClientRect();
+      return { item: best, before: event.clientY < rect.top + rect.height / 2 };
+    };
+
+    listEl.addEventListener("dragstart", (event) => {
+      const item =
+        event.target instanceof Element
+          ? event.target.closest(".valar-search-fn-item")
+          : null;
+      if (!item || !item.dataset.fnId) return;
+      draggedId = item.dataset.fnId;
+    });
+
+    listEl.addEventListener("dragend", () => {
+      draggedId = null;
+      clearDropMarks();
+    });
+
+    listEl.addEventListener("dragover", (event) => {
+      if (!draggedId) return;
+      const spot = findDropSpot(event);
+      if (!spot) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      listEl
+        .querySelectorAll(".valar-search-fn-over-top, .valar-search-fn-over-bot")
+        .forEach((node) =>
+          node.classList.remove(
+            "valar-search-fn-over-top",
+            "valar-search-fn-over-bot"
+          )
+        );
+      spot.item.classList.add(
+        spot.before
+          ? "valar-search-fn-over-top"
+          : "valar-search-fn-over-bot"
+      );
+    });
+
+    listEl.addEventListener("drop", async (event) => {
+      const movingId = draggedId;
+      draggedId = null;
+      if (!movingId) return;
+      event.preventDefault();
+      const spot = findDropSpot(event);
+      clearDropMarks();
+      if (!spot || !spot.item.dataset.fnId) return;
+      const moved = moveSearchFnInList(
+        listEl,
+        movingId,
+        spot.item.dataset.fnId,
+        spot.before
+      );
+      if (!moved) return;
+      plugin.settings.searchFnOrder = Array.from(
+        listEl.querySelectorAll(
+          ".valar-search-fn-item:not(.valar-search-fn-unchecked)"
+        )
+      )
+        .map((node) => node.dataset.fnId)
+        .filter(Boolean);
+      await plugin.saveSearchFnOrder(plugin.settings.searchFnOrder);
+    });
+  }
+}
+
 module.exports = class ValarStyleEnhancementPlugin extends Plugin {
   async onload() {
     this.settings = { ...DEFAULT_SETTINGS, ...(await this.loadData() || {}) };
@@ -1156,6 +1780,149 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       name: "粘贴=文本：折叠块",
       editorCallback: (editor) => this.pasteClipboardAsClipBlock(editor),
     });
+
+    this.addCommand({
+      id: "search-heading",
+      name: "搜索=标题",
+      callback: () => {
+        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+        const editor = view && view.editor;
+        if (editor && typeof editor.getSelection === "function") {
+          const selection = editor.getSelection();
+          if (selection && selection.trim()) {
+            void this.runHeadingSearch(selection);
+            return;
+          }
+          const word = this.wordAtCursor(editor);
+          if (word) {
+            void this.runHeadingSearch(word);
+            return;
+          }
+        }
+        new HeadingSearchModal(this.app, this).open();
+      },
+    });
+
+    this.addCommand({
+      id: "erase-stubborn-render-style",
+      name: "擦除：顽固渲染样式",
+      editorCheckCallback: (checking, editor, view) => {
+        if (!(view instanceof MarkdownView) || !editor.somethingSelected()) {
+          return false;
+        }
+        if (checking) return true;
+        this.eraseStubbornRenderStyles(editor);
+        return true;
+      },
+    });
+
+    // 搜索增强（L）：正文右键「搜索=标题」，仅在有选中文字时显示。
+    this.registerEvent(
+      this.app.workspace.on("editor-menu", (menu, editor) => {
+        if (!editor || typeof editor.getSelection !== "function") return;
+        const selection = editor.getSelection();
+        if (!selection || !selection.trim()) return;
+        menu.addItem((item) =>
+          item
+            .setTitle("搜索=标题：选中词")
+            .setIcon("search")
+            .setSection("search-heading")
+            .onClick(() => void this.runHeadingSearch(selection))
+        );
+      })
+    );
+
+    // 样式增强（M）：正文右键「擦除：顽固渲染样式」，仅在有选中文字时显示。
+    this.registerEvent(
+      this.app.workspace.on("editor-menu", (menu, editor) => {
+        if (
+          !editor ||
+          typeof editor.somethingSelected !== "function"
+        ) {
+          return;
+        }
+        if (!editor.somethingSelected()) return;
+        menu.addItem((item) =>
+          item
+            .setTitle("擦除：顽固渲染样式")
+            .setIcon("eraser")
+            .setSection("erase-stubborn")
+            .onClick(() => this.eraseStubbornRenderStyles(editor))
+        );
+      })
+    );
+
+    // 搜索增强（L）：heading: 函数挂载到搜索视图。
+    // 搜索叶子是动态创建/销毁的，layout-change 时补挂；卸载时恢复原始方法。
+    this.searchHeadingHooks = new Map();
+    this.register(() => {
+      for (const [view, saved] of this.searchHeadingHooks) {
+        try {
+          if (saved.component) {
+            saved.component.getValue = saved.originalGetValue;
+          }
+          if (saved.originalGetQuery) view.getQuery = saved.originalGetQuery;
+          if (saved.originalSaveSearch) {
+            view.saveSearch = saved.originalSaveSearch;
+          }
+          if (saved.originalRequestSaveSearch !== undefined) {
+            view.requestSaveSearch = saved.originalRequestSaveSearch;
+          }
+        } catch (error) {
+          /* 视图已销毁时忽略 */
+        }
+        delete view.__valarSearchHeadingHooked;
+      }
+      this.searchHeadingHooks.clear();
+      if (this.searchSuggestBodyObserver) {
+        this.searchSuggestBodyObserver.disconnect();
+        this.searchSuggestBodyObserver = null;
+      }
+      if (this.searchSuggestObservers) {
+        for (const observer of this.searchSuggestObservers.values()) {
+          observer.disconnect();
+        }
+        this.searchSuggestObservers.clear();
+      }
+      document
+        .querySelectorAll(
+          ".valar-search-option-group, .valar-search-option-row"
+        )
+        .forEach((node) => node.remove());
+      document
+        .querySelectorAll(
+          ".suggestion-container.mod-search-suggestion .suggestion > .suggestion-item"
+        )
+        .forEach((node) => {
+          if (node.style.display === "none") node.style.display = "";
+        });
+    });
+    // 搜索选项注入：官方搜索建议弹层挂到 body 时，把打钩函数注入其列表顶部。
+    // 弹层容器是复用的（关=摘除、开=重新 append），body 观察只补「打开」事件；
+    // 「输入后清空重绘」由 attachSearchOptionsToContainer 的内容观察器补注入。
+    this.searchSuggestObservers = new Map();
+    this.searchSuggestBodyObserver = new MutationObserver((mutations) => {
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes) {
+          if (
+            node instanceof Element &&
+            node.classList.contains("suggestion-container") &&
+            node.classList.contains("mod-search-suggestion")
+          ) {
+            this.attachSearchOptionsToContainer(node);
+          }
+        }
+      }
+    });
+    this.searchSuggestBodyObserver.observe(document.body, { childList: true });
+    this.app.workspace.onLayoutReady(() =>
+      this.refreshSearchHeadingHooks()
+    );
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () =>
+        this.refreshSearchHeadingHooks()
+      )
+    );
 
     // 引用格式整理：正文右键快捷入口（与命令面板的「引用整理」一致）。
     this.registerEvent(
@@ -2622,6 +3389,38 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       this.settings.quoteFormatEnabled !== false;
     this.settings.clipBlockEnabled =
       this.settings.clipBlockEnabled !== false;
+    this.settings.searchFnOrder = Array.isArray(this.settings.searchFnOrder)
+      ? this.settings.searchFnOrder.filter(
+          (id) =>
+            typeof id === "string" &&
+            SEARCH_FN_ITEMS.some((item) => item.id === id)
+        )
+      : [];
+    const newDefaultSelected = SEARCH_FN_ITEMS.slice(0, 6).map(
+      (item) => item.id
+    );
+    if (!Array.isArray(this.settings.searchFnSelected)) {
+      // 默认打钩前六个函数（排序对齐原版：path/file/tag/line/section/[property]）。
+      this.settings.searchFnSelected = newDefaultSelected.slice();
+    } else {
+      this.settings.searchFnSelected = this.settings.searchFnSelected.filter(
+        (id) =>
+          typeof id === "string" &&
+          SEARCH_FN_ITEMS.some((item) => item.id === id)
+      );
+      // 旧版默认五件套的存量数据迁移到新版默认（未拖动过排序才算“未改过”）。
+      const legacyDefault = ["keyword", "phrase", "exclude", "or", "path"];
+      const orderEmpty =
+        !Array.isArray(this.settings.searchFnOrder) ||
+        this.settings.searchFnOrder.length === 0;
+      if (
+        orderEmpty &&
+        this.settings.searchFnSelected.length === legacyDefault.length &&
+        legacyDefault.every((id) => this.settings.searchFnSelected.includes(id))
+      ) {
+        this.settings.searchFnSelected = newDefaultSelected.slice();
+      }
+    }
     const copyImageWidth = Number(this.settings.copyImageWidth);
     this.settings.copyImageWidth = Number.isFinite(copyImageWidth)
       ? Math.min(1200, Math.max(200, Math.round(copyImageWidth)))
@@ -2699,6 +3498,385 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
       const cm = leaf.view && leaf.view.editor && leaf.view.editor.cm;
       if (cm && typeof cm.dispatch === "function") cm.dispatch({});
+    }
+  }
+
+  /**
+   * 惰性保存搜索函数顺序：只把 searchFnOrder 写进 data.json，
+   * 不跑 saveSettings 的那一串全局刷新（大纲、物候、标签页等），
+   * 新顺序在重新加载插件后由各消费方读取，不占运行性能。
+   */
+  async saveSearchFnOrder(order) {
+    this.settings.searchFnOrder = Array.isArray(order) ? order.slice() : [];
+    await this.saveData(this.settings);
+    this.refreshSearchOptionsPopovers();
+  }
+
+  /** 打钩的搜索函数，按 searchFnOrder 排序；未进排序数组的按默认顺序排在末尾。 */
+  getSelectedSearchFnItems() {
+    const known = new Map(
+      SEARCH_FN_ITEMS.map((definition) => [definition.id, definition])
+    );
+    const selected = new Set(this.settings.searchFnSelected || []);
+    const order = (this.settings.searchFnOrder || []).filter(
+      (id) => known.has(id) && selected.has(id)
+    );
+    const tail = SEARCH_FN_ITEMS.filter(
+      (definition) => selected.has(definition.id) && !order.includes(definition.id)
+    ).map((definition) => definition.id);
+    return order.concat(tail).map((id) => known.get(id)).filter(Boolean);
+  }
+
+  /** 轻量保存打钩列表，并刷新已打开的搜索选项弹层。 */
+  async saveSearchFnSelection(ids) {
+    this.settings.searchFnSelected = Array.isArray(ids) ? ids.slice() : [];
+    await this.saveData(this.settings);
+    this.refreshSearchOptionsPopovers();
+  }
+
+  refreshSearchOptionsPopovers() {
+    for (const container of document.querySelectorAll(
+      ".suggestion-container.mod-search-suggestion"
+    )) {
+      if (!container.isConnected) continue;
+      container
+        .querySelectorAll(
+          ".valar-search-option-group, .valar-search-option-row"
+        )
+        .forEach((node) => node.remove());
+      this.injectSearchOptions(container);
+    }
+  }
+
+  /** 把带 $0 光标位的写法模板插进搜索输入框并触发搜索。 */
+  insertSearchFnTemplate(input, template) {
+    if (!input || !template) return;
+    const pos =
+      input.selectionStart == null
+        ? input.value.length
+        : Math.min(input.selectionStart, input.value.length);
+    const marker = template.indexOf("$0");
+    const body =
+      marker >= 0
+        ? template.slice(0, marker) + template.slice(marker + 2)
+        : template;
+    const caret = pos + (marker >= 0 ? marker : body.length);
+    input.value = body;
+    input.setSelectionRange(caret, caret);
+    input.focus();
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  /**
+   * 给官方搜索建议容器挂上内容观察器并注入一次。
+   * 官方弹层容器是复用的，body 观察器只在「打开」时触发一次；
+   * 输入后清空会重绘列表但不再触发挂载事件，因此观察容器内容，
+   * 官方重绘把注入条目清掉后自动补注入（组还在就跳过，防止自触发循环）。
+   */
+  attachSearchOptionsToContainer(container) {
+    if (!container || !container.isConnected) return;
+    this.injectSearchOptions(container);
+    if (this.searchSuggestObservers.has(container)) return;
+    const observer = new MutationObserver(() => {
+      if (!container.isConnected) return;
+      if (!container.querySelector(".valar-search-option-group")) {
+        this.injectSearchOptions(container);
+      }
+    });
+    observer.observe(container, { childList: true, subtree: true });
+    this.searchSuggestObservers.set(container, observer);
+  }
+
+  /** 聚焦且值为空的搜索输入框；没有则返回 null（不注入）。 */
+  findEmptyFocusedSearchInput() {
+    for (const leaf of this.app.workspace.getLeavesOfType("search")) {
+      const component = leaf.view && leaf.view.searchComponent;
+      if (
+        component &&
+        component.inputEl &&
+        document.activeElement === component.inputEl &&
+        component.inputEl.value === ""
+      ) {
+        return component.inputEl;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 搜索选项：把打钩的搜索函数按顺序渲染成组，接管官方同名组的位置
+   * （隐藏官方「搜索选项」组与其操作符行，搜索历史组保留），
+   * 组名与说明跟随官方中文；条目结构照抄官方（suggestion-item.mod-complex），
+   * 点击条目把写法插入搜索输入框并触发搜索。一个函数都没打钩时不注入（不留空组）。
+   */
+  injectSearchOptions(container) {
+    if (!container || !container.isConnected) return;
+    if (container.querySelector(".valar-search-option-group")) return;
+    const items = this.getSelectedSearchFnItems();
+    if (items.length === 0) return;
+    const inputEl = this.findEmptyFocusedSearchInput();
+    if (!inputEl) return;
+    const suggestionEl = container.querySelector(":scope > .suggestion");
+    if (!suggestionEl) return;
+
+    this.hideOfficialSearchOptions(suggestionEl);
+
+    const fragment = document.createDocumentFragment();
+    const group = document.createElement("div");
+    group.className =
+      "suggestion-item mod-complex mod-group valar-search-option-group";
+    const groupTitle = group
+      .createDiv("suggestion-content")
+      .createDiv("suggestion-title");
+    groupTitle.addClass("list-item-part", "mod-extended");
+    groupTitle.createSpan({ text: SEARCH_OPTION_GROUP_LABEL });
+    const groupIcon = group
+      .createDiv("suggestion-aux")
+      .createDiv("list-item-part search-suggest-icon clickable-icon");
+    setIcon(groupIcon, "lucide-info");
+    groupIcon.setAttribute("aria-label", SEARCH_OPTION_GROUP_TOOLTIP);
+    groupIcon.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      window.open(SEARCH_OPTION_HELP_URL, "_blank");
+    });
+    group.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    group.addEventListener("mousemove", (event) => event.stopPropagation());
+    fragment.appendChild(group);
+
+    for (const definition of items) {
+      const item = document.createElement("div");
+      item.className =
+        "suggestion-item mod-complex search-suggest-item valar-search-option-row";
+      const title = item
+        .createDiv("suggestion-content")
+        .createDiv("suggestion-title");
+      const suggest = definition.suggest || {
+        name: definition.op,
+        info: ""
+      };
+      title.createSpan({ text: suggest.name });
+      title.createSpan({
+        cls: "search-suggest-info-text",
+        text: suggest.info
+      });
+      item.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.insertSearchFnTemplate(inputEl, definition.insert || "");
+      });
+      item.addEventListener("mousemove", (event) => event.stopPropagation());
+      fragment.appendChild(item);
+    }
+    suggestionEl.prepend(fragment);
+  }
+
+  /**
+   * 接管官方同名组：隐藏官方「搜索选项」组与其后的操作符行，
+   * 遇到下一个组（搜索历史）即停止，历史条目仍正常显示。
+   */
+  hideOfficialSearchOptions(suggestionEl) {
+    const children = Array.from(suggestionEl.children);
+    let hiding = false;
+    for (const child of children) {
+      if (
+        child.classList.contains("valar-search-option-group") ||
+        child.classList.contains("valar-search-option-row")
+      ) {
+        continue;
+      }
+      if (!hiding && child.classList.contains("mod-group")) {
+        hiding = true;
+        child.style.display = "none";
+        continue;
+      }
+      if (hiding) {
+        if (child.classList.contains("mod-group")) break;
+        if (child.classList.contains("search-suggest-item")) {
+          child.style.display = "none";
+        }
+      }
+    }
+  }
+
+  /**
+   * 样式增强（M）：「擦除：顽固渲染样式」。
+   * 把每个选中区域里的所有 * 与 _ 删掉，其它字符一律不动；
+   * 字符级擦除、不识别成对：不对称/单边标记（如 *半边、半边*、_半截）同样删除。
+   * 官方「清除格式」按对称配对识别，单边/不对称标记容易漏掉，还会误伤 - 无序列表等
+   * 有用样式；本函数不配对、无差别删除 * 与 _，正好覆盖官方漏掉的残留。
+   * 多个选区合并进一次 editor.transaction，Ctrl+Z 一步撤销。
+   */
+  eraseStubbornRenderStyles(editor) {
+    if (!editor) return;
+    const selections =
+      typeof editor.listSelections === "function"
+        ? editor.listSelections()
+        : null;
+    const changes = [];
+    if (selections && selections.length > 0) {
+      for (const sel of selections) {
+        let from = sel.anchor;
+        let to = sel.head;
+        if (
+          from.line > to.line ||
+          (from.line === to.line && from.ch > to.ch)
+        ) {
+          const swap = from;
+          from = to;
+          to = swap;
+        }
+        const text = editor.getRange(from, to);
+        const cleaned = text.replace(/[*_]/g, "");
+        if (cleaned !== text) {
+          changes.push({ from, to, text: cleaned });
+        }
+      }
+    } else if (typeof editor.getSelection === "function") {
+      const text = editor.getSelection();
+      const cleaned = text.replace(/[*_]/g, "");
+      if (cleaned !== text) {
+        editor.replaceSelection(cleaned);
+        return;
+      }
+    }
+    if (changes.length === 0) return;
+    if (typeof editor.transaction === "function") {
+      editor.transaction({ changes });
+    } else {
+      for (const change of changes) {
+        editor.replaceRange(change.text, change.from, change.to);
+      }
+    }
+  }
+
+  /** 取编辑器中光标所在的词（中文连续文本也算一个词）；取不到返回空串。 */
+  wordAtCursor(editor) {
+    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+    const cm = view && view.editor && view.editor.cm;
+    if (!cm || !cm.state || typeof cm.state.wordAt !== "function") return "";
+    const cursor = editor.getCursor();
+    const line = cm.state.doc.line(cursor.line + 1);
+    const pos = Math.min(line.from + cursor.ch, line.to);
+    const range = cm.state.wordAt(pos);
+    if (!range) return "";
+    return cm.state.sliceDoc(range.from, range.to).trim();
+  }
+
+  /**
+   * 搜索=标题：把关键词转成「只搜标题行」的正则并打开全局搜索。
+   * 优先走核心搜索插件的 openGlobalSearch；失败时退回已打开的搜索叶子；
+   * 关键词为空时弹输入框。
+   */
+  async runHeadingSearch(text) {
+    const query = buildHeadingSearchQuery(text);
+    if (!query) {
+      new HeadingSearchModal(this.app, this).open();
+      return;
+    }
+    try {
+      const searchPlugin = this.app.internalPlugins.getPluginById(
+        "global-search"
+      );
+      if (
+        searchPlugin &&
+        searchPlugin.instance &&
+        typeof searchPlugin.instance.openGlobalSearch === "function"
+      ) {
+        searchPlugin.instance.openGlobalSearch(query);
+        window.setTimeout(() => this.refreshSearchHeadingHooks(), 0);
+        return;
+      }
+    } catch (error) {
+      /* 核心搜索不可用时退回已有搜索叶子 */
+    }
+    const leaf = this.app.workspace.getLeavesOfType("search")[0];
+    if (leaf && leaf.view && typeof leaf.view.setQuery === "function") {
+      await this.app.workspace.setActiveLeaf(leaf, { focus: true });
+      leaf.view.setQuery(query);
+      return;
+    }
+    new Notice("无法打开全局搜索，请手动输入：" + query);
+  }
+
+  /**
+   * 搜索增强（L）：heading: 函数挂载。
+   * 覆盖搜索输入组件的实例 getValue，把查询里的 heading: 词元翻译成标题行正则，
+   * 输入框里仍显示用户敲的原始写法；view.getQuery 返回原始值，
+   * 保证布局保存 / 最近搜索里存的是原始写法而不是翻译后的正则。
+   */
+  hookSearchHeadingInView(view) {
+    if (!view || view.__valarSearchHeadingHooked) return;
+    const component = view.searchComponent;
+    if (
+      !component ||
+      !component.inputEl ||
+      typeof component.getValue !== "function"
+    ) {
+      return;
+    }
+    const originalGetValue = component.getValue;
+    const originalGetQuery =
+      typeof view.getQuery === "function" ? view.getQuery : null;
+    const originalSaveSearch =
+      typeof view.saveSearch === "function" ? view.saveSearch : null;
+    const originalRequestSaveSearch = view.requestSaveSearch;
+
+    component.getValue = function () {
+      return translateHeadingQuery(originalGetValue.call(component));
+    };
+    if (originalGetQuery) {
+      view.getQuery = function () {
+        return component.inputEl.value;
+      };
+    }
+    if (originalSaveSearch) {
+      view.saveSearch = function () {
+        const raw = (component.inputEl && component.inputEl.value) || "";
+        if (!raw) return;
+        let list = view.app.loadLocalStorage("recent-searches");
+        if (!Array.isArray(list)) list = [];
+        const index = list.indexOf(raw);
+        if (index >= 0) list.splice(index, 1);
+        list.unshift(raw);
+        if (list.length > 20) list.length = 20;
+        view.app.saveLocalStorage("recent-searches", list);
+      };
+      let recentTimer = null;
+      view.requestSaveSearch = function () {
+        if (recentTimer) clearTimeout(recentTimer);
+        recentTimer = window.setTimeout(() => {
+          recentTimer = null;
+          view.saveSearch();
+        }, 5000);
+      };
+    }
+    view.__valarSearchHeadingHooked = true;
+    this.searchHeadingHooks.set(view, {
+      component,
+      originalGetValue,
+      originalGetQuery,
+      originalSaveSearch,
+      originalRequestSaveSearch
+    });
+  }
+
+  refreshSearchHeadingHooks() {
+    for (const leaf of this.app.workspace.getLeavesOfType("search")) {
+      const view = leaf.view;
+      if (!view) continue;
+      this.hookSearchHeadingInView(view);
+      // 视图刚创建时 searchComponent 可能还没挂上，做有限次短延迟重试。
+      if (!view.__valarSearchHeadingHooked) {
+        const tries = view.__valarSearchHookTries || 0;
+        if (tries < 10) {
+          view.__valarSearchHookTries = tries + 1;
+          window.setTimeout(() => this.refreshSearchHeadingHooks(), 300);
+        }
+      }
     }
   }
 
@@ -3505,6 +4683,24 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
         subtree: true,
         characterData: true
       });
+      if (!el.dataset.valarOutlineScrollBound) {
+        el.dataset.valarOutlineScrollBound = "true";
+        let pendingScroll = false;
+        // 滚动会让条目在面板里移动，圆点要跟着重贴面板右缘；
+        // 捕获阶段监听 + rAF 节流，只重排位置、不重算块长。
+        el.addEventListener(
+          "scroll",
+          () => {
+            if (pendingScroll) return;
+            pendingScroll = true;
+            window.requestAnimationFrame(() => {
+              pendingScroll = false;
+              this.applyOutlineLenHint();
+            });
+          },
+          true
+        );
+      }
     }
   }
 
@@ -3961,9 +5157,9 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
     }, 150);
   }
 
-  screenDots(screens) {
-    const count = screens >= 6 ? 4 : screens >= 4 ? 3 : screens >= 2 ? 2 : 1;
-    return "▪".repeat(count);
+  /** 屏数转圆点数：封顶 4 个，正好排成最多两行（每行 2 个，骰子式）。 */
+  screenDotCount(screens) {
+    return screens >= 6 ? 4 : screens >= 4 ? 3 : screens >= 2 ? 2 : 1;
   }
 
   refreshOutlineLenHint(editorText) {
@@ -4009,7 +5205,7 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
               DEFAULT_SETTINGS.outlineScreenLines)
         )
       );
-      this.outlineLenDots = this.screenDots(screens);
+      this.outlineLenDots = this.screenDotCount(screens);
     } catch (error) {
       console.warn("[valar-style-enhancement] 计算大纲块长失败", error);
       this.outlineLenDots = null;
@@ -4021,10 +5217,10 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
   }
 
   applyOutlineLenHint() {
-    const dots =
+    const count =
       this.isNoteComposerEnabled() && this.settings.outlineLenHintEnabled
-        ? this.outlineLenDots || ""
-        : "";
+        ? this.outlineLenDots || 0
+        : 0;
     this.applyingOutlineLenHint = true;
     try {
       for (const leaf of this.app.workspace.getLeavesOfType("outline")) {
@@ -4033,16 +5229,60 @@ body.${WRAP_EDIT_CLASS} .nav-folder-title-content[contenteditable="true"] {
         const active = el.querySelector(".tree-item-self.is-active");
         const olds = el.querySelectorAll(".valar-outline-len");
         for (const node of olds) {
-          if (!active || !dots || node.parentElement !== active) node.remove();
+          if (!active || !count || node.parentElement !== active) node.remove();
         }
-        if (!active || !dots) continue;
+        if (!active || !count) continue;
         let span = active.querySelector(".valar-outline-len");
         if (!span) {
           span = document.createElement("span");
           span.className = "valar-outline-len";
+          // 内联兜底：即使 styles.css 没刷新，也保持两行骰子式排布。
+          span.style.display = "flex";
+          span.style.flexWrap = "wrap";
+          span.style.justifyContent = "flex-end";
+          span.style.alignContent = "flex-start";
+          span.style.width = "10px";
+          span.style.gap = "2px";
+          span.style.lineHeight = "1";
+          // 兜底：确保定位参考是条目行盒本身。
+          active.style.position = "relative";
           active.appendChild(span);
         }
-        if (span.textContent !== dots) span.textContent = dots;
+        // 圆点贴面板内容区右缘（避开滚动条）：从条目向上找滚动容器，
+        // 用 clientWidth 算内容区右缘；条目缩进越深行盒越窄，用负偏移补齐。
+        let contentRight = null;
+        let probe = active.parentElement;
+        while (probe && probe !== el.parentElement) {
+          const overflowStyle = window.getComputedStyle(probe).overflowY;
+          if (
+            (overflowStyle === "auto" || overflowStyle === "scroll") &&
+            probe.scrollHeight > probe.clientHeight
+          ) {
+            const rect = probe.getBoundingClientRect();
+            contentRight = rect.left + probe.clientWidth;
+            break;
+          }
+          probe = probe.parentElement;
+        }
+        const containerRect = el.getBoundingClientRect();
+        const itemRect = active.getBoundingClientRect();
+        const panelRight =
+          contentRight == null
+            ? containerRect.right
+            : Math.min(containerRect.right, contentRight);
+        if (containerRect.width > 0 && itemRect.width > 0) {
+          const overhang = Math.max(0, panelRight - itemRect.right - 2);
+          span.style.right = `-${overhang}px`;
+        }
+        if (span.dataset.dots !== String(count)) {
+          span.dataset.dots = String(count);
+          while (span.firstChild) span.removeChild(span.firstChild);
+          for (let index = 0; index < count; index += 1) {
+            const dot = document.createElement("span");
+            dot.className = "valar-outline-dot";
+            span.appendChild(dot);
+          }
+        }
       }
     } finally {
       this.applyingOutlineLenHint = false;
@@ -6164,6 +7404,34 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       "valar-setting-faded",
       clipSubDisabled
     );
+
+    this.addSectionHeading("〔L〕搜索增强", ["搜索函数", "排序", "搜索选项"]);
+
+    new Setting(containerEl)
+      .setName("搜索函数速查")
+      .setDesc("下面介绍搜索框里可用的搜索函数（其中「仅搜标题 heading:」是本插件提供的，输入后自动翻译成标题行正则）。每个块左侧的勾表示加入「搜索选项」：搜索输入框为空时弹出的预提示列表，由插件接管官方同名组并按你的排序显示，默认勾选原版的六个（path/file/tag/line/section/[property]，顺序同原版）；未打钩的块变淡、不参与拖动排序。点块标题可折叠/展开规则说明；按住打钩的块拖动可调整顺序，顺序会自动保存。");
+
+    const searchFnList = containerEl.createDiv({
+      cls: "valar-search-fn-list"
+    });
+    const onSearchFnToggle = (id, checked) => {
+      const selected = new Set(plugin.settings.searchFnSelected || []);
+      if (checked) selected.add(id);
+      else selected.delete(id);
+      void plugin
+        .saveSearchFnSelection(Array.from(selected))
+        .then(() => this.display());
+    };
+    renderSearchFnList(plugin, searchFnList, { onToggle: onSearchFnToggle });
+
+    new Setting(containerEl)
+      .setName("搜索=标题（插件命令）")
+      .setDesc("只搜标题有两条路：在搜索框直接敲 heading:词 或 heading:(词 词)（多个词要求同一标题行，-heading:词 可排除），插件自动翻译；或者用本命令把选中词 / 光标词直接转成标题行搜索打开全局搜索。命令面板和正文右键（选中文字时）都可以用。")
+      .addButton((button) =>
+        button
+          .setButtonText("试用")
+          .onClick(() => new HeadingSearchModal(plugin.app, plugin).open())
+      );
 
   }
 }

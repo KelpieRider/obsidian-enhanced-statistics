@@ -104,16 +104,28 @@ body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .tree-it
 
 body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .valar-outline-len {
   position: absolute;
-  right: 4px;
+  right: -5px;
   top: 50%;
   transform: translateY(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-content: flex-start;
+  width: 10px;
+  gap: 2px;
   margin: 0;
-  font-size: 0.7em;
-  letter-spacing: 1px;
+  line-height: 1;
   color: #ffffff;
-  opacity: 0.7;
-  white-space: nowrap;
+  opacity: 0.8;
   pointer-events: none;
+}
+
+body.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .valar-outline-len .valar-outline-dot {
+  width: 4px;
+  height: 4px;
+  flex: 0 0 auto;
+  border-radius: 1px;
+  background: currentColor;
 }
 
 body.theme-light.valar-outline-enhance .workspace-leaf-content[data-type="outline"] .valar-outline-len {
@@ -400,3 +412,158 @@ body.valar-clip-enhance .workspace-leaf-content[data-type="outline"] .tree-item.
   background: var(--background-modifier-hover);
 }
 
+/* L：搜索增强 —— 设置页搜索函数速查块（可折叠、可拖动排序） */
+.valar-search-fn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.valar-search-fn-item {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  background: var(--background-secondary);
+  cursor: grab;
+}
+
+.valar-search-fn-item:active {
+  cursor: grabbing;
+}
+
+.valar-search-fn-item.valar-search-fn-dragging {
+  opacity: 0.45;
+}
+
+.valar-search-fn-item.valar-search-fn-over-top::before,
+.valar-search-fn-item.valar-search-fn-over-bot::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--interactive-accent);
+}
+
+.valar-search-fn-item.valar-search-fn-over-top::before {
+  top: -5px;
+}
+
+.valar-search-fn-item.valar-search-fn-over-bot::after {
+  bottom: -5px;
+}
+
+.valar-search-fn-grip {
+  display: flex;
+  align-items: center;
+  padding-top: 1px;
+  color: var(--text-faint);
+  flex: none;
+}
+
+.valar-search-fn-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.valar-search-fn-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.valar-search-fn-chevron {
+  width: 12px;
+  flex: none;
+  color: var(--text-faint);
+  text-align: center;
+}
+
+.valar-search-fn-title {
+  font-weight: var(--font-semibold);
+}
+
+.valar-search-fn-op {
+  margin-left: auto;
+  padding: 0 6px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-accent);
+  background: var(--background-primary-alt);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.valar-search-fn-body {
+  margin-top: 3px;
+}
+
+.valar-search-fn-desc {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.valar-search-fn-example {
+  margin-top: 3px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.valar-search-fn-example code {
+  margin-left: 4px;
+  padding: 1px 5px;
+  font-size: var(--font-ui-smaller);
+  font-family: var(--font-monospace);
+  color: var(--text-normal);
+  background: var(--background-primary);
+  border-radius: 4px;
+}
+
+.valar-search-fn-item.is-collapsed .valar-search-fn-body {
+  display: none;
+}
+
+.valar-search-fn-check {
+  margin: 0;
+  flex: none;
+}
+
+.valar-search-fn-item.valar-search-fn-unchecked {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.valar-search-fn-item.valar-search-fn-unchecked:hover {
+  opacity: 0.7;
+}
+
+.valar-search-fn-split {
+  padding: 10px 2px 2px;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.valar-heading-search-hint {
+  margin: 4px 0 10px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.valar-heading-search-input {
+  width: 100%;
+  margin-bottom: 12px;
+}
+
+.valar-heading-search-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
