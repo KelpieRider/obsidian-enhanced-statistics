@@ -1676,8 +1676,8 @@ function renderSearchFnList(plugin, listEl, options) {
       )
         .map((node) => node.dataset.fnId)
         .filter(Boolean);
+      renderSearchFnList(plugin, listEl, options); // 序号在放开后立即刷新，不等写盘
       await plugin.saveSearchFnOrder(plugin.settings.searchFnOrder);
-      renderSearchFnList(plugin, listEl, options); // 序号在放开后刷新
     }
   });
 }
@@ -1741,7 +1741,6 @@ const strictFenceViewPlugin = ViewPlugin.fromClass(
     update(update) {
       if (
         update.docChanged ||
-        update.viewportChanged ||
         strictFenceRuntime.enabled !== this.lastEnabled
       ) {
         this.lastEnabled = strictFenceRuntime.enabled;
@@ -1751,7 +1750,12 @@ const strictFenceViewPlugin = ViewPlugin.fromClass(
 
     compute(view) {
       if (!strictFenceRuntime.enabled) return Decoration.none;
-      const fence = findUnclosedFence(view.state.doc.toString());
+      const text = view.state.doc.toString();
+      // 无围栏字符时直接跳过整篇扫描（大文档每次按键都会走这里）
+      if (text.indexOf("`") === -1 && text.indexOf("~") === -1) {
+        return Decoration.none;
+      }
+      const fence = findUnclosedFence(text);
       if (!fence) return Decoration.none;
       const builder = new RangeSetBuilder();
       for (let i = 1; i <= view.state.doc.lines; i++) {
@@ -1773,6 +1777,8 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
   async onload() {
     this.settings = { ...DEFAULT_SETTINGS, ...(await this.loadData() || {}) };
     this.normaliseSettings();
+    this.lastCodeFenceMode = this.settings.codeFenceMode;
+    this.lastEraseEnabled = this.settings.eraseStubbornRenderStyleEnabled;
     this.debugLog = [];
     const writeDebugLog = async () => {
       try {
@@ -3641,7 +3647,18 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.scheduleOutlineStamp();
     this.refreshModeSwitcherButtons();
     this.scheduleOutlineLenHint();
-    this.refreshStrictFenceViews();
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const cm = leaf.view && leaf.view.editor && leaf.view.editor.cm;
+      if (cm && typeof cm.dispatch === "function") cm.dispatch({});
+    }
+    if (
+      this.lastCodeFenceMode !== this.settings.codeFenceMode ||
+      this.lastEraseEnabled !== this.settings.eraseStubbornRenderStyleEnabled
+    ) {
+      this.refreshStrictFenceViews();
+    }
+    this.lastCodeFenceMode = this.settings.codeFenceMode;
+    this.lastEraseEnabled = this.settings.eraseStubbornRenderStyleEnabled;
   }
 
   /**
@@ -7656,9 +7673,10 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       const selected = new Set(plugin.settings.searchFnSelected || []);
       if (checked) selected.add(id);
       else selected.delete(id);
-      void plugin
-        .saveSearchFnSelection(Array.from(selected))
-        .then(() => this.display());
+      plugin.settings.searchFnSelected = Array.from(selected);
+      // 只重渲染卡片列表，不重建整个设置页（避免滚动位置跳动与全页闪烁）
+      renderSearchFnList(plugin, searchFnList, { onToggle: onSearchFnToggle });
+      void plugin.saveSearchFnSelection(plugin.settings.searchFnSelected);
     };
     renderSearchFnList(plugin, searchFnList, { onToggle: onSearchFnToggle });
 
