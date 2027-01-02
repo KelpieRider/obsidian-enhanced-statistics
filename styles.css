@@ -296,6 +296,47 @@ body.theme-light {
   white-space: pre-wrap;
 }
 
+/* C：代码块围栏模式分段控制器 */
+.valar-segmented {
+  display: inline-flex;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s, 4px);
+  overflow: hidden;
+}
+
+.valar-segmented-btn {
+  padding: 4px 14px;
+  font-size: var(--font-ui-small);
+  line-height: 1.5;
+  background: transparent;
+  color: var(--text-muted);
+  border: none;
+  cursor: pointer;
+}
+
+.valar-segmented-btn + .valar-segmented-btn {
+  border-left: 1px solid var(--background-modifier-border);
+}
+
+.valar-segmented-btn.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+/* C：严格围栏——实时预览把未闭合围栏区域还原为普通文本外观 */
+.cm-s-obsidian .cm-line.valar-fence-unclosed,
+.cm-s-obsidian .cm-line.valar-fence-unclosed.HyperMD-codeblock {
+  font-family: var(--font-text, inherit) !important;
+  color: var(--text-normal, inherit) !important;
+  background: transparent !important;
+}
+
+.cm-s-obsidian .cm-line.valar-fence-unclosed span {
+  font-family: inherit !important;
+  color: inherit !important;
+  background: transparent !important;
+}
+
 /* K：引用格式整理 —— 折叠块（clip 代码块）渲染样式（自局部分享迁入） */
 /* 阅读视图后备：postProcessor 失效时，按文本顺序截取前 4 行（标题 + 3 行预览） */
 body.valar-clip-enhance .markdown-rendered code.language-clip {

@@ -33,17 +33,25 @@
  *   设置键：fileExplorerWrap、wrapMinChars、wrapOnEdit。
  *
  * 〔C〕正文样式增强（总开关 = eraseStubbornRenderStyleEnabled）
- *   功能：「擦除：顽固渲染样式」命令（命令面板 + 正文右键，仅在有选中文字时可用/显示）：
+ *   功能（1）「擦除：顽固渲染样式」命令（命令面板 + 正文右键，仅在有选中文字时可用/显示）：
  *         把选中文本里的所有星号 * 与下划线 _ 删掉，其它字符一律不动。
  *         字符级擦除、不识别成对：不对称/单边标记（如 *半边、半边*、_半截）同样删除，
  *         不像官方「清除格式」那样按对称配对识别、容易漏掉单边残留。
  *         官方「清除格式」（editor:clear-formatting）不递归、常残留符号，还会误伤
  *         - 无序列表等有用样式；本命令只针对 * / _ 做彻底清理，正好覆盖官方残留。
+ *         （2）代码块严格围栏（分段控制器 codeFenceMode）：strict（默认）只在起止围栏
+ *         完整闭合时识别代码块，未闭合的起始围栏按普通文本处理、不吞掉后续内容、不做
+ *         提前的语言识别/语法高亮，也不注册/占用任何代码语言标识符；loose 保持原生行为。
+ *         阅读视图：registerMarkdownPostProcessor 扫描原文，把未闭合围栏吞掉的代码块
+ *         整体替换为「围栏行按普通文本 + 后续内容正常渲染」；实时预览：strictFenceViewPlugin
+ *         给未闭合区域行加 valar-fence-unclosed，CSS 用 !important 还原普通文本外观。
  *   实现：eraseStubbornRenderStyles（listSelections + getRange 逐选区清洗，
  *         anchor/head 规范化后把 changes 合并进一次 editor.transaction，Ctrl+Z 一步撤销）→
- *         命令 id "erase-stubborn-render-style" + editor-menu 菜单项（section erase-stubborn）。
- *   样式：无新增（沿用右键菜单默认样式）。
- *   设置键：eraseStubbornRenderStyleEnabled。
+ *         命令 id "erase-stubborn-render-style" + editor-menu 菜单项（section erase-stubborn）；
+ *         findUnclosedFence（CommonMark 线扫描）+ escapeHtmlText + strictCodeFencePostProcessor
+ *         + refreshStrictFenceViews + syncStrictFenceRuntime（strictFenceRuntime 模块级开关）。
+ *   样式：styles.css 中 .valar-segmented*（分段控制器）、.valar-fence-unclosed（实时预览还原）。
+ *   设置键：eraseStubbornRenderStyleEnabled、codeFenceMode（"strict" | "loose"，默认 strict）。
  *
  * 〔D〕标题区块+大纲页面增强（总开关 = sectionMoverEnabled，替代官方「笔记重组」）
  *   功能：七个命令，入口覆盖命令面板、编辑区右键、文件列表右键、大纲页面右键：
@@ -256,7 +264,7 @@
  *   独立设置（A 模式切换、E 子项数、K 折叠块）不放进正文容器，保持常显。
  *   每个分区带左侧栏：展开态强调色、折叠态灰化并收紧标题，强化分区的归属感。
  */
-const { MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, FuzzySuggestModal, Menu, Modal, setIcon, ToggleComponent, editorInfoField, editorLivePreviewField } = require("obsidian");
+const { MarkdownView, MarkdownRenderer, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, FuzzySuggestModal, Menu, Modal, setIcon, ToggleComponent, editorInfoField, editorLivePreviewField } = require("obsidian");
 const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/view");
 const { RangeSet, RangeSetBuilder, StateField } = require("@codemirror/state");
 
@@ -270,6 +278,7 @@ const DEFAULT_SETTINGS = {
   wrapMinChars: 20,
   wrapOnEdit: true,
   eraseStubbornRenderStyleEnabled: true,
+  codeFenceMode: "strict",
   statusBarBacklinksEnabled: true,
   sectionMoverEnabled: true,
   sectionMoverBlankLines: 3,
@@ -1638,6 +1647,93 @@ function renderSearchFnList(plugin, listEl, options) {
   }
 }
 
+// ===== 正文样式增强（C）：严格代码围栏 =====
+
+/** 严格围栏的运行时开关（模块级，编辑器 ViewPlugin 读取；随设置同步）。 */
+const strictFenceRuntime = { enabled: false };
+
+/**
+ * 线扫描围栏：返回第一个「未闭合」的起始围栏 {char, length, line(0 基)}，全部闭合返回 null。
+ * 规则对齐 CommonMark：起始行最多 3 个前导空格；``` 围栏的信息串不得含反引号；
+ * 闭合行要求同字符、长度不小于起始围栏、其后只允许空白。
+ */
+function findUnclosedFence(text) {
+  const lines = String(text || "").split("\n");
+  let open = null;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (open) {
+      const close = raw.match(/^ {0,3}(`{3,}|~{3,})[ \t]*$/);
+      if (
+        close &&
+        close[1].charAt(0) === open.char &&
+        close[1].length >= open.length
+      ) {
+        open = null;
+      }
+      continue;
+    }
+    const start = raw.match(/^ {0,3}(`{3,}|~{3,})/);
+    if (!start) continue;
+    const char = start[1].charAt(0);
+    const info = raw.slice(start[0].length);
+    if (char === "`" && info.indexOf("`") !== -1) continue;
+    open = { char, length: start[1].length, line: i };
+  }
+  return open;
+}
+
+/** HTML 转义：用于把围栏起始行按普通文本重新渲染（保持可见字符原样）。 */
+function escapeHtmlText(text) {
+  return String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+/**
+ * 实时预览：把未闭合围栏覆盖的行打上 valar-fence-unclosed，
+ * 样式表用 !important 把代码块外观（等宽字体、代码底色、语法高亮色）还原成普通文本。
+ * 只加样式类、不改解析树，保证可编辑；严格围栏开关关闭时不产出任何装饰。
+ */
+const strictFenceViewPlugin = ViewPlugin.fromClass(
+  class {
+    constructor(view) {
+      this.lastEnabled = strictFenceRuntime.enabled;
+      this.decorations = this.compute(view);
+    }
+
+    update(update) {
+      if (
+        update.docChanged ||
+        update.viewportChanged ||
+        strictFenceRuntime.enabled !== this.lastEnabled
+      ) {
+        this.lastEnabled = strictFenceRuntime.enabled;
+        this.decorations = this.compute(update.view);
+      }
+    }
+
+    compute(view) {
+      if (!strictFenceRuntime.enabled) return Decoration.none;
+      const fence = findUnclosedFence(view.state.doc.toString());
+      if (!fence) return Decoration.none;
+      const builder = new RangeSetBuilder();
+      for (let i = 1; i <= view.state.doc.lines; i++) {
+        if (i - 1 >= fence.line) {
+          const line = view.state.doc.line(i);
+          builder.add(
+            line.from,
+            line.from,
+            Decoration.line({ class: "valar-fence-unclosed" })
+          );
+        }
+      }
+      return builder.finish();
+    }
+  }
+);
+
 module.exports = class ValarStyleEnhancementPlugin extends Plugin {
   async onload() {
     this.settings = { ...DEFAULT_SETTINGS, ...(await this.loadData() || {}) };
@@ -1852,6 +1948,15 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
         );
       })
     );
+
+    // 正文样式增强（C）：严格代码围栏。
+    // 实时预览：把未闭合围栏区域的可视样式还原为普通文本（装饰类 + CSS）；
+    // 阅读视图：渲染后用原文扫描找到未闭合围栏，把被吞掉的代码块重新渲染成普通文本。
+    this.registerEditorExtension(strictFenceViewPlugin);
+    this.registerMarkdownPostProcessor((element, context) =>
+      this.strictCodeFencePostProcessor(element, context)
+    );
+    this.syncStrictFenceRuntime();
 
     // 搜索增强（L）：heading: 函数挂载到搜索视图。
     // 搜索叶子是动态创建/销毁的，layout-change 时补挂；卸载时恢复原始方法。
@@ -3327,6 +3432,8 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.settings.wrapOnEdit = this.settings.wrapOnEdit !== false;
     this.settings.eraseStubbornRenderStyleEnabled =
       this.settings.eraseStubbornRenderStyleEnabled !== false;
+    this.settings.codeFenceMode =
+      this.settings.codeFenceMode === "loose" ? "loose" : "strict";
     this.settings.statusBarBacklinksEnabled =
       this.settings.statusBarBacklinksEnabled !== false;
     this.settings.sectionMoverEnabled = this.settings.sectionMoverEnabled !== false;
@@ -3481,6 +3588,7 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
 
   async saveSettings() {
     this.normaliseSettings();
+    this.syncStrictFenceRuntime();
     await this.saveData(this.settings);
     this.restartRefreshTimer();
     this.restartGlobalRefreshTimer();
@@ -3498,10 +3606,7 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.scheduleOutlineStamp();
     this.refreshModeSwitcherButtons();
     this.scheduleOutlineLenHint();
-    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
-      const cm = leaf.view && leaf.view.editor && leaf.view.editor.cm;
-      if (cm && typeof cm.dispatch === "function") cm.dispatch({});
-    }
+    this.refreshStrictFenceViews();
   }
 
   /**
@@ -3754,6 +3859,93 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       for (const change of changes) {
         editor.replaceRange(change.text, change.from, change.to);
       }
+    }
+  }
+
+  /** 同步严格围栏运行时开关：C 总开关开启且模式为 strict 时才生效。 */
+  syncStrictFenceRuntime() {
+    strictFenceRuntime.enabled =
+      this.settings.eraseStubbornRenderStyleEnabled === true &&
+      this.settings.codeFenceMode === "strict";
+  }
+
+  /**
+   * 阅读视图的严格围栏修复：扫描原文，找到第一个未闭合的围栏，
+   * 把被它吞掉的代码块整体替换为「围栏行按普通文本 + 后续内容正常渲染」的结果。
+   * 已闭合的代码块完全不动，也不注册/占用任何代码语言标识符。
+   */
+  async strictCodeFencePostProcessor(element, context) {
+    if (!strictFenceRuntime.enabled) return;
+    const sourcePath =
+      context && typeof context.sourcePath === "string"
+        ? context.sourcePath
+        : "";
+    if (!sourcePath.endsWith(".md")) return;
+    const file = this.app.vault.getAbstractFileByPath(sourcePath);
+    if (!(file instanceof TFile)) return;
+    let text;
+    try {
+      text = await this.app.vault.cachedRead(file);
+    } catch (error) {
+      return;
+    }
+    const fence = findUnclosedFence(text);
+    if (!fence) return;
+    const lines = text.split("\n");
+    let sectionEnd = lines.length;
+    for (let i = fence.line + 1; i < lines.length; i++) {
+      if (/^#{1,6}[ \t]/.test(lines[i])) {
+        sectionEnd = i;
+        break;
+      }
+    }
+    const expected = lines.slice(fence.line + 1, sectionEnd).join("\n");
+    const normalize = (value) =>
+      String(value || "").replace(/\r\n?/g, "\n").replace(/\n+$/, "");
+    const pres = element.matches("pre")
+      ? [element]
+      : Array.from(element.querySelectorAll("pre"));
+    for (const pre of pres) {
+      const code = pre.querySelector("code");
+      if (!code) continue;
+      if (normalize(code.textContent) !== normalize(expected)) continue;
+      const neutral = `<span>${escapeHtmlText(lines[fence.line])}</span>`;
+      const fixedText =
+        neutral + "\n" + lines.slice(fence.line + 1, sectionEnd).join("\n");
+      const holder = createDiv();
+      try {
+        await MarkdownRenderer.render(
+          this.app,
+          fixedText,
+          holder,
+          sourcePath,
+          this
+        );
+        pre.replaceWith(holder);
+      } catch (error) {
+        /* 渲染失败时保留原生结果 */
+      }
+      break;
+    }
+  }
+
+  /** 围栏模式变化后刷新已打开的编辑器与阅读视图。 */
+  refreshStrictFenceViews() {
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const view = leaf.view;
+      if (
+        view &&
+        view.previewMode &&
+        typeof view.previewMode.rerender === "function"
+      ) {
+        try {
+          view.previewMode.rerender(true);
+        } catch (error) {
+          /* 忽略 */
+        }
+      }
+      const cm = view && view.editor && view.editor.cm;
+      if (cm && typeof cm.dispatch === "function") cm.dispatch({});
     }
   }
 
@@ -6969,15 +7161,37 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     wrapOnEditSetting.settingEl.classList.toggle("valar-setting-faded", wrapSubDisabled);
 
-    this.addSectionHeading("〔C〕正文样式增强", ["顽固擦除"], {
+    const eraseBody = this.addSectionHeading("〔C〕正文样式增强", ["顽固擦除", "严格围栏"], {
       value: plugin.settings.eraseStubbornRenderStyleEnabled,
-      desc: "总开关。命令「擦除：顽固渲染样式」（命令面板 + 正文右键，有选中文字时可用）：把选中文本里的所有 * 与 _ 删掉，其它字符一律不动。字符级擦除、不识别成对，官方「清除格式」按对称配对识别、单边/不对称标记容易漏掉；本命令正好覆盖这些残留。关闭后命令面板置灰、右键菜单不显示。",
+      desc: "总开关。包含两块：1) 命令「擦除：顽固渲染样式」（命令面板 + 正文右键，有选中文字时可用）：把选中文本里的所有 * 与 _ 删掉，其它字符一律不动，字符级擦除、不识别成对；2) 代码块严格围栏（下方模式可调）。关闭后本区功能全部停用，围栏回到 Obsidian 原生行为。",
       onChange: async (value) => {
         plugin.settings.eraseStubbornRenderStyleEnabled = value;
         await plugin.saveSettings();
         this.display();
       },
     });
+
+    const fenceModeSetting = new Setting(eraseBody)
+      .setName("代码块围栏模式")
+      .setDesc("严格围栏（默认）：只有起止围栏完整闭合才识别为代码块，未闭合的起始围栏按普通文本处理，不吞掉后续内容，也不做提前的语言识别/语法高亮；宽松围栏：保持 Obsidian 原生行为，起始围栏即可触发识别。阅读视图与实时预览都会跟随。");
+    const fenceSegment = fenceModeSetting.controlEl.createDiv({
+      cls: "valar-segmented"
+    });
+    for (const option of [
+      ["strict", "严格围栏"],
+      ["loose", "宽松围栏"],
+    ]) {
+      const button = fenceSegment.createEl("button", {
+        text: option[1],
+        cls: "valar-segmented-btn"
+      });
+      button.toggleClass("is-active", plugin.settings.codeFenceMode === option[0]);
+      button.addEventListener("click", async () => {
+        plugin.settings.codeFenceMode = option[0];
+        await plugin.saveSettings();
+        this.display();
+      });
+    }
 
     const sectionBody = this.addSectionHeading(
       "〔D〕标题区块+大纲页面增强",
