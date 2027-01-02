@@ -648,19 +648,3 @@ body.valar-clip-enhance .workspace-leaf-content[data-type="outline"] .tree-item.
   background: var(--background-modifier-hover);
 }
 
-.valar-heading-search-hint {
-  margin: 4px 0 10px;
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
-}
-
-.valar-heading-search-input {
-  width: 100%;
-  margin-bottom: 12px;
-}
-
-.valar-heading-search-buttons {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}

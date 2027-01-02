@@ -215,22 +215,18 @@
  *         只搜两个标题之间的正文、不搜标题本身，这里补一个「只搜标题」的函数：
  *         在搜索框敲 heading:词 / heading:(词 词) / -heading:词，插件把它翻译成
  *         「行首 1~6 个 # 后断言关键词」的正则再交给搜索，输入框仍显示原始写法；
- *         多词要求出现在同一标题行。命令「搜索=标题」（正文右键有选中文字时也出现）
- *         保留作快捷入口：选中词 / 光标词（都没有则弹窗输入）直接打开这个搜索。
+ *         多词要求出现在同一标题行。
  *   实现：SEARCH_FN_ITEMS（条目数据：id/title/op/desc/example）；
  *         buildSearchFnDom（卡片：序号 + 名字 + 函数名 + 悬浮提示）/ renderSearchFnList
  *         （两列 + 拖拽）/ moveSearchFnInList（激活列内纯 DOM 重排）；
  *         saveSearchFnOrder（轻量保存：只写 data.json，不跑 saveSettings 的全局刷新）；
  *         HTML5 拖拽（draggable + dragover/drop，落点取各块中点最近的块，同大纲折叠块拖动方式）。
- *         搜索=标题：escapeRegExp + buildHeadingRegex / buildHeadingSearchQuery →
+ *         实现：escapeRegExp + buildHeadingRegex →
  *         splitSearchQueryTokens（顶层空白切词元，括号/引号内不切）→
  *         translateHeadingQuery（heading: 词元翻译成正则）→
  *         hookSearchHeadingInView / refreshSearchHeadingHooks（覆盖搜索输入组件的实例
  *         getValue 做翻译，view.getQuery 仍返回原始值，最近搜索也存原始写法；
- *         搜索叶子动态创建，layout-change 时补挂，卸载时恢复原始方法）→
- *         wordAtCursor（CodeMirror 取光标词）→ runHeadingSearch（优先核心搜索插件的
- *         openGlobalSearch，失败退回已打开的搜索叶子 setQuery）；
- *         HeadingSearchModal（无词可用时的输入弹窗）。
+ *         搜索叶子动态创建，layout-change 时补挂，卸载时恢复原始方法）。
  *         （3）「搜索选项」：官方搜索建议弹层打开时，把打钩加入的搜索函数（按排序后的
  *         顺序；默认前六个打钩，默认排序跟随原版：path/file/tag/line/section/[property]）
  *         接管官方同名组：隐藏官方「搜索选项」组与其操作符行（搜索历史组保留），
@@ -264,7 +260,7 @@
  *   独立设置（A 模式切换、E 子项数、K 折叠块）不放进正文容器，保持常显。
  *   每个分区带左侧栏：展开态强调色、折叠态灰化并收紧标题，强化分区的归属感。
  */
-const { MarkdownView, MarkdownRenderer, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, FuzzySuggestModal, Menu, Modal, setIcon, setTooltip, ToggleComponent, editorInfoField, editorLivePreviewField } = require("obsidian");
+const { MarkdownView, MarkdownRenderer, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, FuzzySuggestModal, Menu, setIcon, setTooltip, ToggleComponent, editorInfoField, editorLivePreviewField } = require("obsidian");
 const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/view");
 const { RangeSet, RangeSetBuilder, StateField } = require("@codemirror/state");
 
@@ -1263,16 +1259,6 @@ function buildHeadingRegex(words) {
 }
 
 /**
- * 把标题关键词组拼成「只搜标题行」的搜索正则。
- * 例：「齿轮 蒸汽」→ 行首 1~6 个 # 后，逐个断言「齿轮」「蒸汽」都在本行。
- * 多个词用空白拆开，要求同一标题行里全部出现。
- */
-function buildHeadingSearchQuery(text) {
-  const words = String(text || "").trim().split(/\s+/).filter(Boolean);
-  return words.length === 0 ? "" : buildHeadingRegex(words);
-}
-
-/**
  * 把搜索词按顶层空白切成词元：括号内的空白、双引号内的空白不切开。
  * 例：path:10工作流 heading:(齿轮 蒸汽) → ["path:10工作流", "heading:(齿轮 蒸汽)"]。
  */
@@ -1358,50 +1344,6 @@ function translateHeadingQuery(query) {
     output.push(negate ? `-${regex}` : regex);
   }
   return output.join(" ");
-}
-
-/** 「搜索=标题」没有词可用时的输入弹窗。 */
-class HeadingSearchModal extends Modal {
-  constructor(app, plugin) {
-    super(app);
-    this.plugin = plugin;
-  }
-
-  onOpen() {
-    const { contentEl } = this;
-    contentEl.createEl("h3", { text: "搜索标题" });
-    contentEl.createEl("p", {
-      text: "输入标题里的关键词，多个词用空格隔开，要求它们出现在同一标题行。",
-      cls: "valar-heading-search-hint"
-    });
-    const input = contentEl.createEl("input", {
-      type: "text",
-      cls: "valar-heading-search-input",
-      attr: { placeholder: "例如：齿轮 蒸汽" }
-    });
-    const row = contentEl.createDiv({
-      cls: "valar-heading-search-buttons"
-    });
-    const ok = row.createEl("button", { text: "搜索" });
-    ok.addEventListener("click", () => this.submit(input.value));
-    const cancel = row.createEl("button", { text: "取消" });
-    cancel.addEventListener("click", () => this.close());
-    input.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") this.submit(input.value);
-    });
-    window.setTimeout(() => input.focus(), 60);
-  }
-
-  submit(value) {
-    const text = String(value || "").trim();
-    if (!text) return;
-    this.close();
-    void this.plugin.runHeadingSearch(text);
-  }
-
-  onClose() {
-    this.contentEl.empty();
-  }
 }
 
 /** 生成一个搜索函数卡片：只显示「名字 + 函数名」，说明与示例进悬浮提示；激活列可带序号。 */
@@ -1918,28 +1860,6 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     });
 
     this.addCommand({
-      id: "search-heading",
-      name: "搜索=标题",
-      callback: () => {
-        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-        const editor = view && view.editor;
-        if (editor && typeof editor.getSelection === "function") {
-          const selection = editor.getSelection();
-          if (selection && selection.trim()) {
-            void this.runHeadingSearch(selection);
-            return;
-          }
-          const word = this.wordAtCursor(editor);
-          if (word) {
-            void this.runHeadingSearch(word);
-            return;
-          }
-        }
-        new HeadingSearchModal(this.app, this).open();
-      },
-    });
-
-    this.addCommand({
       id: "erase-stubborn-render-style",
       name: "擦除：顽固渲染样式",
       editorCheckCallback: (checking, editor, view) => {
@@ -1952,22 +1872,6 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
         return true;
       },
     });
-
-    // 搜索增强（L）：正文右键「搜索=标题」，仅在有选中文字时显示。
-    this.registerEvent(
-      this.app.workspace.on("editor-menu", (menu, editor) => {
-        if (!editor || typeof editor.getSelection !== "function") return;
-        const selection = editor.getSelection();
-        if (!selection || !selection.trim()) return;
-        menu.addItem((item) =>
-          item
-            .setTitle("搜索=标题：选中词")
-            .setIcon("search")
-            .setSection("search-heading")
-            .onClick(() => void this.runHeadingSearch(selection))
-        );
-      })
-    );
 
     // 正文样式增强（C）：正文右键「擦除：顽固渲染样式」，仅在有选中文字时显示。
     this.registerEvent(
@@ -3999,55 +3903,6 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       const cm = view && view.editor && view.editor.cm;
       if (cm && typeof cm.dispatch === "function") cm.dispatch({});
     }
-  }
-
-  /** 取编辑器中光标所在的词（中文连续文本也算一个词）；取不到返回空串。 */
-  wordAtCursor(editor) {
-    const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-    const cm = view && view.editor && view.editor.cm;
-    if (!cm || !cm.state || typeof cm.state.wordAt !== "function") return "";
-    const cursor = editor.getCursor();
-    const line = cm.state.doc.line(cursor.line + 1);
-    const pos = Math.min(line.from + cursor.ch, line.to);
-    const range = cm.state.wordAt(pos);
-    if (!range) return "";
-    return cm.state.sliceDoc(range.from, range.to).trim();
-  }
-
-  /**
-   * 搜索=标题：把关键词转成「只搜标题行」的正则并打开全局搜索。
-   * 优先走核心搜索插件的 openGlobalSearch；失败时退回已打开的搜索叶子；
-   * 关键词为空时弹输入框。
-   */
-  async runHeadingSearch(text) {
-    const query = buildHeadingSearchQuery(text);
-    if (!query) {
-      new HeadingSearchModal(this.app, this).open();
-      return;
-    }
-    try {
-      const searchPlugin = this.app.internalPlugins.getPluginById(
-        "global-search"
-      );
-      if (
-        searchPlugin &&
-        searchPlugin.instance &&
-        typeof searchPlugin.instance.openGlobalSearch === "function"
-      ) {
-        searchPlugin.instance.openGlobalSearch(query);
-        window.setTimeout(() => this.refreshSearchHeadingHooks(), 0);
-        return;
-      }
-    } catch (error) {
-      /* 核心搜索不可用时退回已有搜索叶子 */
-    }
-    const leaf = this.app.workspace.getLeavesOfType("search")[0];
-    if (leaf && leaf.view && typeof leaf.view.setQuery === "function") {
-      await this.app.workspace.setActiveLeaf(leaf, { focus: true });
-      leaf.view.setQuery(query);
-      return;
-    }
-    new Notice("无法打开全局搜索，请手动输入：" + query);
   }
 
   /**
@@ -7679,15 +7534,6 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       void plugin.saveSearchFnSelection(plugin.settings.searchFnSelected);
     };
     renderSearchFnList(plugin, searchFnList, { onToggle: onSearchFnToggle });
-
-    new Setting(searchBody)
-      .setName("搜索=标题（插件命令）")
-      .setDesc("只搜标题有两条路：在搜索框直接敲 heading:词 或 heading:(词 词)（多个词要求同一标题行，-heading:词 可排除），插件自动翻译；或者用本命令把选中词 / 光标词直接转成标题行搜索打开全局搜索。命令面板和正文右键（选中文字时）都可以用。")
-      .addButton((button) =>
-        button
-          .setButtonText("试用")
-          .onClick(() => new HeadingSearchModal(plugin.app, plugin).open())
-      );
 
   }
 }
