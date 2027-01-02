@@ -648,3 +648,8 @@ body.valar-clip-enhance .workspace-leaf-content[data-type="outline"] .tree-item.
   background: var(--background-modifier-hover);
 }
 
+/* J：仓库名区域改动——隐藏左侧栏仓库名旁的问号（帮助）按钮 */
+body.valar-vault-name-area .workspace-sidedock-vault-profile .workspace-drawer-vault-actions .clickable-icon:has(.lucide-help) {
+  display: none;
+}
+

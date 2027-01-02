@@ -152,9 +152,11 @@
  *   目的：压缩右上角程序开关按钮（最小化/最大化/关闭）占用的空间，
  *   让标题栏里「大纲、笔记属性」那一栏容器能显示得更全面。
  *   功能：把右上角最小化/最大化/关闭按钮改成「细条 + 方形斜切」形态，去掉悬浮气泡。
+ *         「仓库名区域改动」子开关：隐藏左侧栏仓库名旁的问号（帮助）按钮，只留设置按钮。
  *   实现：buildButtonStyleCss（动态 CSS，BUTTON_STYLE_STYLE_ID）+ refreshButtonStyle；
- *         capture/restoreTitlebarButtonOriginals + 两个 MutationObserver（抑制 tooltip、监控标题栏重建）。
- *   设置键：buttonStyleEnabled。
+ *         capture/restoreTitlebarButtonOriginals + 两个 MutationObserver（抑制 tooltip、监控标题栏重建）；
+ *         updateVaultNameAreaClass（body 类 valar-vault-name-area，CSS 隐藏问号按钮，无观察器）。
+ *   设置键：buttonStyleEnabled、vaultNameAreaEnabled。
  *
  * 〔K〕引用格式整理
  *   功能：命令与正文右键菜单「引用整理」：未全部引用时整理成单行 > 并补引用；
@@ -298,6 +300,7 @@ const DEFAULT_SETTINGS = {
   tabUnificationTabUnits: 6,
   tabUnificationMode: "A",
   buttonStyleEnabled: true,
+  vaultNameAreaEnabled: true,
   statusUnderlineEnabled: false,
   modeSwitcherEnabled: true,
   quoteFormatEnabled: true,
@@ -2670,6 +2673,7 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       this.restoreTitlebarButtonOriginals();
     });
     if (this.settings.buttonStyleEnabled) this.refreshButtonStyle();
+    this.updateVaultNameAreaClass();
     this.app.workspace.onLayoutReady(() => this.refreshButtonStyle());
     this.setupTitlebarContainerObserver();
     const buttonStyleResizeHandler = () => this.scheduleButtonStyleRefresh();
@@ -3240,6 +3244,15 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     }
   }
 
+  /** 仓库名区域改动：总开关与子开关同时开启时，给 body 打类隐藏问号（帮助）按钮。 */
+  updateVaultNameAreaClass() {
+    document.body.classList.toggle(
+      "valar-vault-name-area",
+      this.settings.buttonStyleEnabled === true &&
+        this.settings.vaultNameAreaEnabled === true
+    );
+  }
+
   applyButtonStyle() {
     const buttons = document.querySelectorAll(
       ".titlebar-button.mod-minimize, .titlebar-button.mod-maximize, .titlebar-button.mod-close"
@@ -3436,6 +3449,8 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.settings.tabUnificationMode =
       this.settings.tabUnificationMode === "B" ? "B" : "A";
     this.settings.buttonStyleEnabled = this.settings.buttonStyleEnabled !== false;
+    this.settings.vaultNameAreaEnabled =
+      this.settings.vaultNameAreaEnabled !== false;
     this.settings.statusUnderlineEnabled =
       this.settings.statusUnderlineEnabled === true;
     this.settings.modeSwitcherEnabled =
@@ -3545,6 +3560,7 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
     this.refreshPhenology();
     this.refreshTabUnification();
     this.refreshButtonStyle();
+    this.updateVaultNameAreaClass();
     this.updateOutlineEnhanceClass();
     this.updateClipEnhanceClass();
     this.clipStyleVersion = (this.clipStyleVersion || 0) + 1;
@@ -7477,7 +7493,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     tabWidthSetting.settingEl.classList.toggle("valar-setting-faded", tabSubDisabled);
 
-    this.addSectionHeading("〔J〕按钮样式调整", ["窗口按钮", "右上角空间"], {
+    const buttonBody = this.addSectionHeading("〔J〕按钮样式调整", ["窗口按钮", "右上角空间"], {
       value: plugin.settings.buttonStyleEnabled,
       desc: "总开关。右上角窗口按钮改为「细条 + 方形斜切」形态。仅 Windows 生效。",
       onChange: async (value) => {
@@ -7486,6 +7502,19 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
         this.display();
       },
     });
+
+    new Setting(buttonBody)
+      .setName("仓库名区域改动")
+      .setDesc("隐藏左侧栏仓库名旁的问号（帮助）按钮，只保留设置按钮。受上面的总开关控制。")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(plugin.settings.vaultNameAreaEnabled)
+          .onChange(async (value) => {
+            plugin.settings.vaultNameAreaEnabled = value;
+            await plugin.saveSettings();
+            this.display();
+          })
+      );
 
     const quoteBody = this.addSectionHeading("〔K〕引用格式整理", ["引用符号", "折叠块"], {
       value: plugin.settings.quoteFormatEnabled,
