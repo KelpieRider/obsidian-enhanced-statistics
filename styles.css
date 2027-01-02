@@ -508,24 +508,52 @@ body.valar-clip-enhance .workspace-leaf-content[data-type="outline"] .tree-item.
   background: var(--background-modifier-hover);
 }
 
-/* L：搜索增强 —— 设置页搜索函数速查块（可折叠、可拖动排序） */
-.valar-search-fn-list {
+/* L：搜索增强 —— 设置页搜索函数卡片（两列：激活/未激活；说明与示例进悬浮提示） */
+.valar-search-fn-cols {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.valar-search-fn-col {
+  min-width: 0;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 8px;
+  padding: 8px;
+  background: var(--background-secondary);
+}
+
+.valar-search-fn-col.valar-search-fn-col-drop {
+  border-color: var(--interactive-accent);
+  background: var(--background-modifier-hover);
+}
+
+.valar-search-fn-col-title {
+  margin: 0 0 6px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+}
+
+.valar-search-fn-col-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin-top: 4px;
+  gap: 4px;
+  min-height: 24px;
 }
 
 .valar-search-fn-item {
   position: relative;
   display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 8px 10px;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
   border: 1px solid var(--background-modifier-border);
-  border-radius: 8px;
-  background: var(--background-secondary);
+  border-radius: 6px;
+  background: var(--background-primary);
   cursor: grab;
+  line-height: 1.4;
 }
 
 .valar-search-fn-item:active {
@@ -555,10 +583,18 @@ body.valar-clip-enhance .workspace-leaf-content[data-type="outline"] .tree-item.
   bottom: -5px;
 }
 
+.valar-search-fn-index {
+  flex: none;
+  min-width: 16px;
+  text-align: center;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+}
+
 .valar-search-fn-grip {
   display: flex;
   align-items: center;
-  padding-top: 1px;
   color: var(--text-faint);
   flex: none;
 }
@@ -572,59 +608,7 @@ body.valar-clip-enhance .workspace-leaf-content[data-type="outline"] .tree-item.
   display: flex;
   align-items: center;
   gap: 6px;
-  cursor: pointer;
   user-select: none;
-}
-
-.valar-search-fn-chevron {
-  width: 12px;
-  flex: none;
-  color: var(--text-faint);
-  text-align: center;
-}
-
-.valar-search-fn-title {
-  font-weight: var(--font-semibold);
-}
-
-.valar-search-fn-op {
-  margin-left: auto;
-  padding: 0 6px;
-  font-size: var(--font-ui-smaller);
-  color: var(--text-accent);
-  background: var(--background-primary-alt);
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 999px;
-  white-space: nowrap;
-}
-
-.valar-search-fn-body {
-  margin-top: 3px;
-}
-
-.valar-search-fn-desc {
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
-}
-
-.valar-search-fn-example {
-  margin-top: 3px;
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-}
-
-.valar-search-fn-example code {
-  margin-left: 4px;
-  padding: 1px 5px;
-  font-size: var(--font-ui-smaller);
-  font-family: var(--font-monospace);
-  color: var(--text-normal);
-  background: var(--background-primary);
-  border-radius: 4px;
-}
-
-.valar-search-fn-item.is-collapsed .valar-search-fn-body {
-  display: none;
 }
 
 .valar-search-fn-check {
@@ -632,19 +616,36 @@ body.valar-clip-enhance .workspace-leaf-content[data-type="outline"] .tree-item.
   flex: none;
 }
 
+.valar-search-fn-name {
+  font-weight: var(--font-semibold);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.valar-search-fn-op {
+  margin-left: auto;
+  padding: 0 6px;
+  font-size: var(--font-ui-smaller);
+  font-family: var(--font-monospace);
+  color: var(--text-accent);
+  background: var(--background-primary-alt);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
 .valar-search-fn-item.valar-search-fn-unchecked {
-  opacity: 0.5;
-  cursor: default;
+  opacity: 0.55;
 }
 
 .valar-search-fn-item.valar-search-fn-unchecked:hover {
-  opacity: 0.7;
+  opacity: 0.8;
 }
 
-.valar-search-fn-split {
-  padding: 10px 2px 2px;
-  color: var(--text-faint);
-  font-size: var(--font-ui-smaller);
+/* L：搜索框弹层里的搜索选项——悬浮时高亮选中提示 */
+.suggestion-container.mod-search-suggestion .valar-search-option-row:hover {
+  background: var(--background-modifier-hover);
 }
 
 .valar-heading-search-hint {

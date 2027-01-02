@@ -208,10 +208,9 @@
  *   设置键：quoteFormatEnabled、clipBlockEnabled（依赖 F 的 shareEnabled，F 关闭时设置变淡）。
  *
  * 〔L〕搜索增强
- *   功能：（1）设置页「搜索函数速查」：把 Obsidian 搜索框内置的搜索函数逐个做成信息块
- *         （函数名 + 操作符 + 规则说明 + 示例，点标题可折叠/展开）；
- *         按住块拖动可调整顺序，顺序写入设置文件，但只在重新加载插件后生效（惰性：
- *         拖动时只更新设置页显示 + 写 data.json，不触发全局刷新，不占性能）。
+ *   功能：（1）设置页「搜索函数速查」：卡片分两列（激活/未激活），只显示「名字 + 函数名」，
+ *         说明与示例收进悬浮提示；激活列带数字序号、可拖动排序，拖进未激活列即移除、
+ *         拖回激活列即加入；序号只在拖动放开后刷新（重渲染），拖拽中不更新。
  *         （2）新搜索函数 heading:（列表里的「仅搜标题」块）：Obsidian 原生的 section:
  *         只搜两个标题之间的正文、不搜标题本身，这里补一个「只搜标题」的函数：
  *         在搜索框敲 heading:词 / heading:(词 词) / -heading:词，插件把它翻译成
@@ -219,7 +218,8 @@
  *         多词要求出现在同一标题行。命令「搜索=标题」（正文右键有选中文字时也出现）
  *         保留作快捷入口：选中词 / 光标词（都没有则弹窗输入）直接打开这个搜索。
  *   实现：SEARCH_FN_ITEMS（条目数据：id/title/op/desc/example）；
- *         buildSearchFnDom / renderSearchFnList / moveSearchFnInList（纯 DOM 重排）；
+ *         buildSearchFnDom（卡片：序号 + 名字 + 函数名 + 悬浮提示）/ renderSearchFnList
+ *         （两列 + 拖拽）/ moveSearchFnInList（激活列内纯 DOM 重排）；
  *         saveSearchFnOrder（轻量保存：只写 data.json，不跑 saveSettings 的全局刷新）；
  *         HTML5 拖拽（draggable + dragover/drop，落点取各块中点最近的块，同大纲折叠块拖动方式）。
  *         搜索=标题：escapeRegExp + buildHeadingRegex / buildHeadingSearchQuery →
@@ -264,7 +264,7 @@
  *   独立设置（A 模式切换、E 子项数、K 折叠块）不放进正文容器，保持常显。
  *   每个分区带左侧栏：展开态强调色、折叠态灰化并收紧标题，强化分区的归属感。
  */
-const { MarkdownView, MarkdownRenderer, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, FuzzySuggestModal, Menu, Modal, setIcon, ToggleComponent, editorInfoField, editorLivePreviewField } = require("obsidian");
+const { MarkdownView, MarkdownRenderer, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, FuzzySuggestModal, Menu, Modal, setIcon, setTooltip, ToggleComponent, editorInfoField, editorLivePreviewField } = require("obsidian");
 const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/view");
 const { RangeSet, RangeSetBuilder, StateField } = require("@codemirror/state");
 
@@ -1404,7 +1404,7 @@ class HeadingSearchModal extends Modal {
   }
 }
 
-/** 生成一个搜索函数信息块（折叠开关 + 操作符 + 规则 + 示例）。 */
+/** 生成一个搜索函数卡片：只显示「名字 + 函数名」，说明与示例进悬浮提示；激活列可带序号。 */
 function buildSearchFnDom(definition, options) {
   const item = document.createElement("div");
   item.className = "valar-search-fn-item";
@@ -1412,6 +1412,14 @@ function buildSearchFnDom(definition, options) {
   if (draggable) item.setAttribute("draggable", "true");
   else item.classList.add("valar-search-fn-unchecked");
   item.dataset.fnId = definition.id;
+  item.dataset.active = options && options.checked ? "1" : "0";
+
+  if (options && options.index != null) {
+    const index = document.createElement("span");
+    index.className = "valar-search-fn-index";
+    index.textContent = String(options.index);
+    item.appendChild(index);
+  }
 
   const grip = document.createElement("span");
   grip.className = "valar-search-fn-grip";
@@ -1433,36 +1441,20 @@ function buildSearchFnDom(definition, options) {
       options.onToggle(definition.id, check.checked);
     }
   });
-  const chevron = document.createElement("span");
-  chevron.className = "valar-search-fn-chevron";
-  chevron.textContent = "⌄";
-  const title = document.createElement("span");
-  title.className = "valar-search-fn-title";
-  title.textContent = definition.title;
+  const rawTitle = definition.title;
+  const spaceIdx = rawTitle.indexOf(" ");
+  const nameText = spaceIdx === -1 ? rawTitle : rawTitle.slice(0, spaceIdx);
+  const name = document.createElement("span");
+  name.className = "valar-search-fn-name";
+  name.textContent = nameText;
   const op = document.createElement("code");
   op.className = "valar-search-fn-op";
   op.textContent = definition.op;
-  head.append(check, chevron, title, op);
-  head.addEventListener("click", () => {
-    const collapsed = item.classList.toggle("is-collapsed");
-    chevron.textContent = collapsed ? "›" : "⌄";
-  });
+  head.append(check, name, op);
 
-  const body = document.createElement("div");
-  body.className = "valar-search-fn-body";
-  const desc = document.createElement("div");
-  desc.className = "valar-search-fn-desc";
-  desc.textContent = definition.desc;
-  const example = document.createElement("div");
-  example.className = "valar-search-fn-example";
-  example.append("例：");
-  const exampleCode = document.createElement("code");
-  exampleCode.textContent = definition.example;
-  example.appendChild(exampleCode);
-  body.append(desc, example);
-
-  main.append(head, body);
+  main.append(head);
   item.append(grip, main);
+  setTooltip(item, `${definition.desc}\n\n例：${definition.example}`);
 
   if (draggable) {
     item.addEventListener("dragstart", (event) => {
@@ -1479,8 +1471,10 @@ function buildSearchFnDom(definition, options) {
 }
 
 /**
- * 把搜索函数速查块渲染进 listEl：打钩的在上方按 searchFnOrder 排序并可拖动，
- * 未打钩的在下方变淡、不参与排序；并绑定拖拽排序与打钩回调。
+ * 把搜索函数卡片渲染成两列：激活列（按 searchFnOrder 排序、带序号、可拖动排序）
+ * 与未激活列（变淡）。卡片只显示「名字 + 函数名」，说明与示例进悬浮提示。
+ * 拖动：激活列内拖动=排序；激活拖进未激活=移除；未激活拖进激活=加入（排到末尾）。
+ * 序号只在拖动放开后刷新（重渲染），拖拽过程中不更新。
  */
 function renderSearchFnList(plugin, listEl, options) {
   listEl.empty();
@@ -1493,158 +1487,199 @@ function renderSearchFnList(plugin, listEl, options) {
         (id) => known.has(id) && selected.has(id)
       )
     : [];
-  const order = stored.length
-    ? stored.slice()
-    : [];
+  const order = stored.length ? stored.slice() : [];
   const checkedIds = SEARCH_FN_ITEMS.filter(
     (definition) => selected.has(definition.id) && !order.includes(definition.id)
   ).map((definition) => definition.id);
   order.push(...checkedIds);
-
+  const unchecked = SEARCH_FN_ITEMS.filter(
+    (definition) => !selected.has(definition.id)
+  );
   const onToggle =
     options && typeof options.onToggle === "function"
       ? options.onToggle
       : null;
-  for (const id of order) {
+
+  const wrapper = listEl.createDiv({ cls: "valar-search-fn-cols" });
+
+  const activeCol = wrapper.createDiv({ cls: "valar-search-fn-col" });
+  activeCol.dataset.col = "active";
+  activeCol.createDiv({ cls: "valar-search-fn-col-title", text: "激活" });
+  const activeList = activeCol.createDiv({ cls: "valar-search-fn-col-list" });
+
+  const inactiveCol = wrapper.createDiv({ cls: "valar-search-fn-col" });
+  inactiveCol.dataset.col = "inactive";
+  inactiveCol.createDiv({ cls: "valar-search-fn-col-title", text: "未激活" });
+  const inactiveList = inactiveCol.createDiv({ cls: "valar-search-fn-col-list" });
+
+  order.forEach((id, index) => {
     const definition = known.get(id);
-    if (definition) {
-      listEl.appendChild(
-        buildSearchFnDom(definition, {
-          checked: true,
-          draggable: true,
-          onToggle
-        })
-      );
-    }
+    if (!definition) return;
+    activeList.appendChild(
+      buildSearchFnDom(definition, {
+        checked: true,
+        draggable: true,
+        index: index + 1,
+        onToggle
+      })
+    );
+  });
+  for (const definition of unchecked) {
+    inactiveList.appendChild(
+      buildSearchFnDom(definition, {
+        checked: false,
+        draggable: true,
+        index: null,
+        onToggle
+      })
+    );
   }
 
-  const unchecked = SEARCH_FN_ITEMS.filter(
-    (definition) => !selected.has(definition.id)
-  );
-  if (unchecked.length > 0) {
-    listEl.createDiv({
-      cls: "valar-search-fn-split",
-      text: "以下未打钩，不加入搜索选项、不参与排序"
-    });
-    for (const definition of unchecked) {
-      listEl.appendChild(
-        buildSearchFnDom(definition, {
-          checked: false,
-          draggable: false,
-          onToggle
-        })
-      );
-    }
-  }
+  let dragged = null;
 
-  if (!listEl.dataset.valarSearchDndBound) {
-    listEl.dataset.valarSearchDndBound = "true";
-    let draggedId = null;
-
-    const clearDropMarks = () => {
-      listEl
-        .querySelectorAll(
-          ".valar-search-fn-over-top, .valar-search-fn-over-bot, .valar-search-fn-dragging"
+  const clearMarks = () => {
+    wrapper
+      .querySelectorAll(
+        ".valar-search-fn-over-top, .valar-search-fn-over-bot, .valar-search-fn-dragging"
+      )
+      .forEach((node) =>
+        node.classList.remove(
+          "valar-search-fn-over-top",
+          "valar-search-fn-over-bot",
+          "valar-search-fn-dragging"
         )
-        .forEach((node) =>
-          node.classList.remove(
-            "valar-search-fn-over-top",
-            "valar-search-fn-over-bot",
-            "valar-search-fn-dragging"
-          )
-        );
-    };
-
-    // 落点：指针所在的块；指针在块间空隙时取中点最近的块。
-    // 只允许落在打钩（可排序）的块上，未打钩区域不参与。
-    const findDropSpot = (event) => {
-      const selector = ".valar-search-fn-item:not(.valar-search-fn-unchecked)";
-      const direct =
-        event.target instanceof Element
-          ? event.target.closest(selector)
-          : null;
-      if (direct) {
-        const rect = direct.getBoundingClientRect();
-        return { item: direct, before: event.clientY < rect.top + rect.height / 2 };
-      }
-      const items = Array.from(listEl.querySelectorAll(selector));
-      let best = null;
-      let bestDistance = Infinity;
-      for (const candidate of items) {
-        const rect = candidate.getBoundingClientRect();
-        const distance = Math.abs(
-          event.clientY - (rect.top + rect.height / 2)
-        );
-        if (distance < bestDistance) {
-          bestDistance = distance;
-          best = candidate;
-        }
-      }
-      if (!best) return null;
-      const rect = best.getBoundingClientRect();
-      return { item: best, before: event.clientY < rect.top + rect.height / 2 };
-    };
-
-    listEl.addEventListener("dragstart", (event) => {
-      const item =
-        event.target instanceof Element
-          ? event.target.closest(".valar-search-fn-item")
-          : null;
-      if (!item || !item.dataset.fnId) return;
-      draggedId = item.dataset.fnId;
-    });
-
-    listEl.addEventListener("dragend", () => {
-      draggedId = null;
-      clearDropMarks();
-    });
-
-    listEl.addEventListener("dragover", (event) => {
-      if (!draggedId) return;
-      const spot = findDropSpot(event);
-      if (!spot) return;
-      event.preventDefault();
-      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-      listEl
-        .querySelectorAll(".valar-search-fn-over-top, .valar-search-fn-over-bot")
-        .forEach((node) =>
-          node.classList.remove(
-            "valar-search-fn-over-top",
-            "valar-search-fn-over-bot"
-          )
-        );
-      spot.item.classList.add(
-        spot.before
-          ? "valar-search-fn-over-top"
-          : "valar-search-fn-over-bot"
       );
-    });
+    wrapper
+      .querySelectorAll(".valar-search-fn-col-drop")
+      .forEach((node) => node.classList.remove("valar-search-fn-col-drop"));
+  };
 
-    listEl.addEventListener("drop", async (event) => {
-      const movingId = draggedId;
-      draggedId = null;
-      if (!movingId) return;
-      event.preventDefault();
-      const spot = findDropSpot(event);
-      clearDropMarks();
+  const clearSlotMarks = () => {
+    wrapper
+      .querySelectorAll(".valar-search-fn-over-top, .valar-search-fn-over-bot")
+      .forEach((node) =>
+        node.classList.remove(
+          "valar-search-fn-over-top",
+          "valar-search-fn-over-bot"
+        )
+      );
+    wrapper
+      .querySelectorAll(".valar-search-fn-col-drop")
+      .forEach((node) => node.classList.remove("valar-search-fn-col-drop"));
+  };
+
+  const findActiveSpot = (event) => {
+    const selector = ".valar-search-fn-item";
+    const direct =
+      event.target instanceof Element
+        ? event.target.closest(selector)
+        : null;
+    if (direct && direct.closest("[data-col]") === activeCol) {
+      const rect = direct.getBoundingClientRect();
+      return {
+        item: direct,
+        before: event.clientY < rect.top + rect.height / 2
+      };
+    }
+    const items = Array.from(activeList.querySelectorAll(selector));
+    let best = null;
+    let bestDistance = Infinity;
+    for (const candidate of items) {
+      const rect = candidate.getBoundingClientRect();
+      const distance = Math.abs(event.clientY - (rect.top + rect.height / 2));
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        best = candidate;
+      }
+    }
+    if (!best) return null;
+    const rect = best.getBoundingClientRect();
+    return { item: best, before: event.clientY < rect.top + rect.height / 2 };
+  };
+
+  wrapper.addEventListener("dragstart", (event) => {
+    const item =
+      event.target instanceof Element
+        ? event.target.closest(".valar-search-fn-item")
+        : null;
+    if (!item || !item.dataset.fnId) return;
+    dragged = { id: item.dataset.fnId, active: item.dataset.active === "1" };
+    if (event.dataTransfer) {
+      event.dataTransfer.setData("text/plain", dragged.id);
+      event.dataTransfer.effectAllowed = "move";
+    }
+    item.classList.add("valar-search-fn-dragging");
+  });
+
+  wrapper.addEventListener("dragend", () => {
+    dragged = null;
+    clearMarks();
+  });
+
+  wrapper.addEventListener("dragover", (event) => {
+    if (!dragged) return;
+    const col =
+      event.target instanceof Element
+        ? event.target.closest(".valar-search-fn-col")
+        : null;
+    if (!col) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    if (col.dataset.col === "active" && dragged.active) {
+      clearSlotMarks();
+      const spot = findActiveSpot(event);
+      if (spot) {
+        spot.item.classList.add(
+          spot.before ? "valar-search-fn-over-top" : "valar-search-fn-over-bot"
+        );
+      }
+    } else if (col.dataset.col === "active") {
+      clearSlotMarks();
+      activeCol.classList.add("valar-search-fn-col-drop");
+    } else {
+      clearSlotMarks();
+      inactiveCol.classList.add("valar-search-fn-col-drop");
+    }
+  });
+
+  wrapper.addEventListener("drop", async (event) => {
+    const moving = dragged;
+    dragged = null;
+    if (!moving) return;
+    event.preventDefault();
+    clearMarks();
+    const col =
+      event.target instanceof Element
+        ? event.target.closest(".valar-search-fn-col")
+        : null;
+    if (!col) return;
+    if (col.dataset.col === "inactive" && moving.active) {
+      if (onToggle) onToggle(moving.id, false);
+      return;
+    }
+    if (col.dataset.col === "active" && !moving.active) {
+      if (onToggle) onToggle(moving.id, true);
+      return;
+    }
+    if (col.dataset.col === "active") {
+      const spot = findActiveSpot(event);
       if (!spot || !spot.item.dataset.fnId) return;
       const moved = moveSearchFnInList(
-        listEl,
-        movingId,
+        activeList,
+        moving.id,
         spot.item.dataset.fnId,
         spot.before
       );
       if (!moved) return;
       plugin.settings.searchFnOrder = Array.from(
-        listEl.querySelectorAll(
-          ".valar-search-fn-item:not(.valar-search-fn-unchecked)"
-        )
+        activeList.querySelectorAll(".valar-search-fn-item")
       )
         .map((node) => node.dataset.fnId)
         .filter(Boolean);
       await plugin.saveSearchFnOrder(plugin.settings.searchFnOrder);
-    });
-  }
+      renderSearchFnList(plugin, listEl, options); // 序号在放开后刷新
+    }
+  });
 }
 
 // ===== 正文样式增强（C）：严格代码围栏 =====
@@ -7612,7 +7647,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     new Setting(searchBody)
       .setName("搜索函数速查")
-      .setDesc("下面介绍搜索框里可用的搜索函数（其中「仅搜标题 heading:」是本插件提供的，输入后自动翻译成标题行正则）。每个块左侧的勾表示加入「搜索选项」：搜索输入框为空时弹出的预提示列表，由插件接管官方同名组并按你的排序显示，默认勾选原版的六个（path/file/tag/line/section/[property]，顺序同原版）；未打钩的块变淡、不参与拖动排序。点块标题可折叠/展开规则说明；按住打钩的块拖动可调整顺序，顺序会自动保存。");
+      .setDesc("卡片分两列：激活列加入「搜索选项」并按此排序、带数字序号；未激活列不加入。拖动卡片：列内拖动改顺序；拖进未激活列即移除；拖进激活列即加入。序号在松开鼠标后才刷新。悬停卡片可看功能说明与示例。默认勾选原版六个（path/file/tag/line/section/[property]）。");
 
     const searchFnList = searchBody.createDiv({
       cls: "valar-search-fn-list"
