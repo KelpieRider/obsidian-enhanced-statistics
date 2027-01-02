@@ -260,6 +260,7 @@
  * - 设置页分区：子功能主开关放在标题行右侧（addSectionHeading 第三参数 toggleSpec），
  *   开关关闭时正文（说明 + 受控子设置）折叠，只剩标题名和开关；不受主开关控制的
  *   独立设置（A 模式切换、E 子项数、K 折叠块）不放进正文容器，保持常显。
+ *   每个分区带左侧栏：展开态强调色、折叠态灰化并收紧标题，强化分区的归属感。
  */
 const { MarkdownView, Notice, Plugin, PluginSettingTab, Setting, TFile, TFolder, FuzzySuggestModal, Menu, Modal, setIcon, ToggleComponent, editorInfoField, editorLivePreviewField } = require("obsidian");
 const { Decoration, EditorView, ViewPlugin, WidgetType } = require("@codemirror/view");
@@ -6749,27 +6750,29 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
   /**
    * 设置页分区标题。传 toggleSpec 时在标题行右侧放主开关，并返回可折叠的正文容器：
    * 主开关关闭时正文（说明文字 + 受控子设置）整体隐藏，只剩标题名和开关。
+   * 每个分区带左侧栏：展开态用强调色、折叠态灰化，强化分区的归属感。
    */
   addSectionHeading(text, tags, toggleSpec) {
-    const row = this.containerEl.createEl("div", { cls: "valar-section-heading" });
+    const section = this.containerEl.createEl("div", { cls: "valar-section" });
+    const row = section.createDiv({ cls: "valar-section-heading" });
     const titleWrap = row.createDiv({ cls: "valar-section-heading-title" });
     titleWrap.createEl("h3", { text });
     for (const tag of tags || []) {
       titleWrap.createEl("span", { cls: "valar-section-tag", text: tag });
     }
-    if (!toggleSpec) return null;
+    const body = section.createDiv({ cls: "valar-section-body" });
+    if (!toggleSpec) return body;
     const holder = row.createDiv({ cls: "valar-section-toggle" });
     new ToggleComponent(holder)
       .setValue(toggleSpec.value)
       .onChange(async (value) => {
         await toggleSpec.onChange(value);
       });
-    const body = this.containerEl.createEl("div", { cls: "valar-section-body" });
     if (toggleSpec.desc) {
       body.createDiv({ cls: "valar-section-desc", text: toggleSpec.desc });
     }
     if (!toggleSpec.value) {
-      body.addClass("valar-section-collapsed");
+      section.addClass("valar-section-collapsed");
     }
     return body;
   }
@@ -6780,9 +6783,9 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
     containerEl.empty();
     containerEl.createEl("h2", { text: "Valar的样式增强" });
 
-    this.addSectionHeading("后台刷新器", ["全局兜底"]);
+    const refreshBody = this.addSectionHeading("后台刷新器", ["全局兜底"]);
 
-    new Setting(containerEl)
+    new Setting(refreshBody)
       .setName("全局刷新间隔")
       .setDesc("一个供各功能共用的慢刷新器：到点重算文件夹物候热度，并全量复查 JD 编号，作为事件刷新的兜底（比如外部改动没被文件事件捕获时）。范围 5~30 分钟，默认 5 分钟。")
       .addSlider((slider) =>
@@ -6898,7 +6901,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     underlineSetting.settingEl.classList.toggle("valar-setting-faded", statsSubDisabled);
 
-    new Setting(containerEl)
+    new Setting(statsBody.parentElement)
       .setName("标题栏模式切换按钮")
       .setDesc("在编辑区标题栏（大纲、笔记属性按钮同一行）显示模式切换按钮，点击在「阅读 / 实时预览」间切换，替代状态栏里的核心模式按钮。")
       .addToggle((toggle) =>
@@ -6971,7 +6974,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       ["大纲渲染", "命令"],
       {
         value: plugin.settings.sectionMoverEnabled,
-        desc: "总开关。开启后接管官方「笔记重组」，提供七个命令：笔记合并到顶部/尾部、所选内容移动到顶部/尾部、所选内容新建文件、当前章节移动到顶部/尾部。用法：文件列表右键 .md 文件可合并；编辑区选中文字右键可移动或新建文件；大纲页面右键标题可移动当前章节、直接新建文件（自动截取该标题及其下属内容，文件名取标题并去掉 # 和空格）、复制标题=文本：整页大纲、复制正文=文本：所在标题+下级、复制正文=图片：所在标题+下级（图片按手机查看宽度排版，超宽表格会挤窄折行而不是裁边）。新建文件存到当前笔记同级目录并留下链接，原处按「空行距离」留空，新文件首尾也各插入对应数量的空行；两种移动命令不留下链接，原处直接留空；「当前章节移动到顶部/尾部」允许选择本笔记自身。关闭后不再拦截官方入口（官方命令需重启 Obsidian 后恢复）。",
+        desc: "总开关。接管官方「笔记重组」并提供七个命令：合并到顶部/尾部、移动所选内容到顶部/尾部、所选内容新建文件、当前章节移动到顶部/尾部。入口在文件列表 / 正文 / 大纲的右键菜单，细节见下方各选项。关闭后恢复官方入口（需重启 Obsidian）。",
         onChange: async (value) => {
           plugin.settings.sectionMoverEnabled = value;
           await plugin.saveSettings();
@@ -7128,7 +7131,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       );
     folderMSetting.settingEl.classList.toggle("valar-setting-faded", folderSubDisabled);
 
-    new Setting(containerEl)
+    new Setting(folderBody.parentElement)
       .setName("显示直接文件数量")
       .setDesc("在每个根目录下第一层文件夹名右侧显示它的直接文件数量（只算文件，不含文件夹，只算一层，不递归）。关闭则不再显示数字。")
       .addToggle((toggle) =>
@@ -7352,7 +7355,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       },
     });
 
-    this.addSectionHeading("〔K〕引用格式整理", ["引用符号", "折叠块"], {
+    const quoteBody = this.addSectionHeading("〔K〕引用格式整理", ["引用符号", "折叠块"], {
       value: plugin.settings.quoteFormatEnabled,
       desc: "总开关。命令与正文右键「引用整理」会自动判断：未全部引用时，整理成单行并补上 >；已全部引用时，合并成一行 >，但保留结尾的空引用行。空行忽略，未选中时处理整篇文档。",
       onChange: async (value) => {
@@ -7363,7 +7366,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
     });
 
     const clipSubDisabled = sectionSubDisabled || !plugin.settings.shareEnabled;
-    const clipBlockSetting = new Setting(containerEl)
+    const clipBlockSetting = new Setting(quoteBody.parentElement)
       .setName("启用折叠块")
       .setDesc("依赖「F 局部分享」，F 关闭时本开关变淡停用。开启后，clip 代码块（```clip）在阅读/实时预览里强制折叠成约四行高的块：块内第一个非空行作为标题，其后最多 3 个非空行作为内容预览；正文中不可拖动，源码模式可见全文。折叠块还会作为独立顶级条目显示在大纲页面里（块状样式，点击可跳到编辑器对应位置），在大纲里拖动条目可重组块的位置（可撤销），大纲右键可「展开：折叠块 / 折叠：折叠块」切换，也支持复制正文与文件地址。")
       .addToggle((toggle) =>
@@ -7380,13 +7383,13 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       clipSubDisabled
     );
 
-    this.addSectionHeading("〔L〕搜索增强", ["搜索函数", "排序", "搜索选项"]);
+    const searchBody = this.addSectionHeading("〔L〕搜索增强", ["搜索函数", "排序", "搜索选项"]);
 
-    new Setting(containerEl)
+    new Setting(searchBody)
       .setName("搜索函数速查")
       .setDesc("下面介绍搜索框里可用的搜索函数（其中「仅搜标题 heading:」是本插件提供的，输入后自动翻译成标题行正则）。每个块左侧的勾表示加入「搜索选项」：搜索输入框为空时弹出的预提示列表，由插件接管官方同名组并按你的排序显示，默认勾选原版的六个（path/file/tag/line/section/[property]，顺序同原版）；未打钩的块变淡、不参与拖动排序。点块标题可折叠/展开规则说明；按住打钩的块拖动可调整顺序，顺序会自动保存。");
 
-    const searchFnList = containerEl.createDiv({
+    const searchFnList = searchBody.createDiv({
       cls: "valar-search-fn-list"
     });
     const onSearchFnToggle = (id, checked) => {
@@ -7399,7 +7402,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
     };
     renderSearchFnList(plugin, searchFnList, { onToggle: onSearchFnToggle });
 
-    new Setting(containerEl)
+    new Setting(searchBody)
       .setName("搜索=标题（插件命令）")
       .setDesc("只搜标题有两条路：在搜索框直接敲 heading:词 或 heading:(词 词)（多个词要求同一标题行，-heading:词 可排除），插件自动翻译；或者用本命令把选中词 / 光标词直接转成标题行搜索打开全局搜索。命令面板和正文右键（选中文字时）都可以用。")
       .addButton((button) =>
