@@ -289,11 +289,18 @@ body.theme-light {
 }
 
 .valar-section-desc {
-  margin: 0 0 10px;
+  margin: 0 0 10px 12px;
   color: var(--text-muted);
   font-size: var(--font-ui-small);
   line-height: 1.5;
   white-space: pre-wrap;
+  text-indent: 2em;
+}
+
+/* 设置页：全部说明文字统一「块缩进 + 行首缩进」 */
+.valar-settings-page .setting-item-description {
+  margin-left: 12px;
+  text-indent: 2em;
 }
 
 /* C：代码块围栏模式分段控制器 */

@@ -6973,6 +6973,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
     const { containerEl } = this;
     const plugin = this.plugin;
     containerEl.empty();
+    containerEl.addClass("valar-settings-page");
     containerEl.createEl("h2", { text: "Valar的样式增强" });
 
     const refreshBody = this.addSectionHeading("后台刷新器", ["全局兜底"]);
@@ -6996,7 +6997,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const statsBody = this.addSectionHeading("〔A〕统计增强", ["状态栏文字"], {
       value: plugin.settings.statisticsEnabled,
-      desc: "总开关。开启后在右下角状态栏显示当前笔记的字数、字符数和 1~5 级标题数；点击字数部分可在「精确字数 / 千字」间切换，点击「入链」部分打开反向链接面板。关闭后不再显示这些统计。",
+      desc: "总开关。状态栏显示当前笔记的字数、字符数和 1~5 级标题数。\n点字数可在精确/千字间切换，点「入链」打开反向链接面板。",
       onChange: async (value) => {
         plugin.settings.statisticsEnabled = value;
         await plugin.saveSettings();
@@ -7107,7 +7108,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const wrapBody = this.addSectionHeading("〔B〕文件目录换行增强", ["名称换行"], {
       value: plugin.settings.fileExplorerWrap,
-      desc: "总开关。开启后，文件列表里的长文件名/文件夹名会换行显示完整内容，不再被省略号截断；关闭则恢复单行省略。",
+      desc: "总开关。文件列表里超长文件名/文件夹名换行显示完整，不再用省略号截断。",
       onChange: async (value) => {
         plugin.settings.fileExplorerWrap = value;
         await plugin.saveSettings();
@@ -7163,7 +7164,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const eraseBody = this.addSectionHeading("〔C〕正文样式增强", ["顽固擦除", "严格围栏"], {
       value: plugin.settings.eraseStubbornRenderStyleEnabled,
-      desc: "总开关。包含两块：1) 命令「擦除：顽固渲染样式」（命令面板 + 正文右键，有选中文字时可用）：把选中文本里的所有 * 与 _ 删掉，其它字符一律不动，字符级擦除、不识别成对；2) 代码块严格围栏（下方模式可调）。关闭后本区功能全部停用，围栏回到 Obsidian 原生行为。",
+      desc: "总开关，含两块：\n1) 擦除：顽固渲染样式——删掉选中文本里的所有 * 与 _，其余不动；\n2) 代码块严格围栏——未闭合围栏按普通文本处理（下方可调模式）。",
       onChange: async (value) => {
         plugin.settings.eraseStubbornRenderStyleEnabled = value;
         await plugin.saveSettings();
@@ -7198,7 +7199,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       ["大纲渲染", "命令"],
       {
         value: plugin.settings.sectionMoverEnabled,
-        desc: "总开关。接管官方「笔记重组」并提供七个命令：合并到顶部/尾部、移动所选内容到顶部/尾部、所选内容新建文件、当前章节移动到顶部/尾部。入口在文件列表 / 正文 / 大纲的右键菜单，细节见下方各选项。关闭后恢复官方入口（需重启 Obsidian）。",
+        desc: "总开关。接管官方「笔记重组」，提供七个命令：合并到顶部/尾部、移动所选内容、所选内容新建文件、章节移动到顶部/尾部。\n入口在文件列表 / 正文 / 大纲右键，细节见下方选项。",
         onChange: async (value) => {
           plugin.settings.sectionMoverEnabled = value;
           await plugin.saveSettings();
@@ -7294,7 +7295,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
       ["整块颜色", "底部标签"],
       {
         value: plugin.settings.folderMetricsEnabled,
-        desc: "总开关。开启后给文件夹加轻微凹凸，并按该文件夹「单层文件数量」上提示色。数量统计随文件新建/改名/删除事件即时刷新。",
+        desc: "总开关。文件夹按单层文件数量上提示色（超 N 转橙、超 M 转红），并加轻微凹凸。",
         onChange: async (value) => {
           plugin.settings.folderMetricsEnabled = value;
           await plugin.saveSettings();
@@ -7370,7 +7371,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const shareBody = this.addSectionHeading("〔F〕局部分享", ["复制"], {
       value: plugin.settings.shareEnabled,
-      desc: "总开关。开启后：光标在表格里右键 →「复制表格为图片」；K 的折叠块也依赖本开关（本开关关闭时折叠块停用）。本功能依赖 D，D 关闭时整体停用。大纲页面的复制命令（复制标题=文本：整页大纲 / 复制正文=文本：所在标题+下级 / 复制正文=图片：所在标题+下级）在 D 的大纲右键菜单里。",
+      desc: "总开关。表格右键「复制表格为图片」；K 折叠块依赖本开关。\n本功能依赖 D。",
       onChange: async (value) => {
         plugin.settings.shareEnabled = value;
         await plugin.saveSettings();
@@ -7395,7 +7396,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const jdBody = this.addSectionHeading("〔G〕JD编号检查", ["整块虚线"], {
       value: plugin.settings.jdCheckEnabled,
-      desc: "总开关。只检查根目录及根目录下一层的文件名：必须以两位编号开头，且与所在顶层文件夹的两位编号一致（根目录文件只需两位编号开头）。合法格式：XX@@NN_名称（NN 为 00~99，后可跟一位大写字母，如 41A）或 XX_名称。不合规时文件名下出现橙色虚线下划线；纯提示，不改名、不改内容。文件新建/改名/删除会即时复查，全局刷新器每 5~30 分钟再做一次全量兜底。",
+      desc: "总开关。检查根目录及下一层的文件名编号（XX@@NN_名称 / XX_名称），不合规加橙色虚线下划线。\n纯提示，不改名、不改内容。",
       onChange: async (value) => {
         plugin.settings.jdCheckEnabled = value;
         await plugin.saveSettings();
@@ -7421,7 +7422,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const phenologyBody = this.addSectionHeading("〔H〕文件夹物候", ["底部竖条"], {
       value: plugin.settings.phenologyEnabled,
-      desc: "总开关。只对根目录下的文件夹生效：文件夹尾部显示一条竖条，整条颜色表示「近期编辑热度」（越绿越热）；Growth 为真时竖条中央叠加一条深色分割线。只统计单层直接文件，不改文件。热度由全局刷新器每 5~30 分钟重算一次（默认 5 分钟），竖条本身随文件列表事件即时更新。",
+      desc: "总开关。根目录文件夹尾部显示热度竖条（越绿越热），Growth 为真时中央加分割线。",
       onChange: async (value) => {
         plugin.settings.phenologyEnabled = value;
         await plugin.saveSettings();
@@ -7495,7 +7496,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const tabBody = this.addSectionHeading("〔I〕标签页统一", ["标签页", "自动排序"], {
       value: plugin.settings.tabUnificationEnabled,
-      desc: "总开关。开启后接管文件列表、搜索页、反链/出链等面板的文件条目，以及笔记内 [[链接]] 和 markdown 内部链接的左键/中键点击（按下方 A/B 状态决定习惯），并把标签页统一为固定宽度、可多行排列，支持按 JD 编号自动排序（见下方开关）。打开的文件如果已经有标签页，会直接聚焦原有标签页而不是新开一个（去重只在打开动作时检查一次，不做后台刷新）。",
+      desc: "总开关。标签页统一为固定宽度、可多行；接管文件列表/搜索/反链条目的打开习惯（A/B 可调），支持按 JD 编号自动排序。",
       onChange: async (value) => {
         plugin.settings.tabUnificationEnabled = value;
         await plugin.saveSettings();
@@ -7571,7 +7572,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     this.addSectionHeading("〔J〕按钮样式调整", ["窗口按钮", "右上角空间"], {
       value: plugin.settings.buttonStyleEnabled,
-      desc: "总开关。把右上角窗口按钮改成「细条（最小化）+ 方形斜切（左上放大 / 右下关闭）」形态，并强化浮雕；去掉按钮的悬浮气泡；最小化换成带横线的向下箭头。仅 Windows 生效。",
+      desc: "总开关。右上角窗口按钮改为「细条 + 方形斜切」形态。仅 Windows 生效。",
       onChange: async (value) => {
         plugin.settings.buttonStyleEnabled = value;
         await plugin.saveSettings();
@@ -7581,7 +7582,7 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
 
     const quoteBody = this.addSectionHeading("〔K〕引用格式整理", ["引用符号", "折叠块"], {
       value: plugin.settings.quoteFormatEnabled,
-      desc: "总开关。命令与正文右键「引用整理」会自动判断：未全部引用时，整理成单行并补上 >；已全部引用时，合并成一行 >，但保留结尾的空引用行。空行忽略，未选中时处理整篇文档。",
+      desc: "总开关。「引用整理」命令与右键：未引用时补 > 成单行；已引用时合并成一行。",
       onChange: async (value) => {
         plugin.settings.quoteFormatEnabled = value;
         await plugin.saveSettings();
