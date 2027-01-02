@@ -4,7 +4,7 @@
  * 文件分工：main.js（逻辑 + 设置页）、styles.css（静态样式 + 部分功能样式）、data.json（设置持久化）。
  *
  * ─────────────────────────────────────────────
- * 功能目录 A~L（最后整理 2026-12-31）
+ * 功能目录 A~L（最后整理 2027-01-02）
  * 规则：每次改动任何一个子功能（增删、改行为、改设置项）后，必须同步更新本目录，
  *       并把上面日期改成改动当天，方便下次阅读检查时对照。
  * ─────────────────────────────────────────────
@@ -32,11 +32,18 @@
  *         + updateWrapBodyClass（重命名换行的 body 类）+ MutationObserver 监听列表变化。
  *   设置键：fileExplorerWrap、wrapMinChars、wrapOnEdit。
  *
- * 〔C〕正文样式增强
- *   功能：（占位）暂无子项。原「获取章节地址」已改名为「复制文件地址=文本」并迁往 F（见 F 条目），
- *         后续要收纳与正文渲染相关的功能时再放进来。
- *   实现：无。
- *   设置键：无。
+ * 〔C〕正文样式增强（总开关 = eraseStubbornRenderStyleEnabled）
+ *   功能：「擦除：顽固渲染样式」命令（命令面板 + 正文右键，仅在有选中文字时可用/显示）：
+ *         把选中文本里的所有星号 * 与下划线 _ 删掉，其它字符一律不动。
+ *         字符级擦除、不识别成对：不对称/单边标记（如 *半边、半边*、_半截）同样删除，
+ *         不像官方「清除格式」那样按对称配对识别、容易漏掉单边残留。
+ *         官方「清除格式」（editor:clear-formatting）不递归、常残留符号，还会误伤
+ *         - 无序列表等有用样式；本命令只针对 * / _ 做彻底清理，正好覆盖官方残留。
+ *   实现：eraseStubbornRenderStyles（listSelections + getRange 逐选区清洗，
+ *         anchor/head 规范化后把 changes 合并进一次 editor.transaction，Ctrl+Z 一步撤销）→
+ *         命令 id "erase-stubborn-render-style" + editor-menu 菜单项（section erase-stubborn）。
+ *   样式：无新增（沿用右键菜单默认样式）。
+ *   设置键：eraseStubbornRenderStyleEnabled。
  *
  * 〔D〕标题区块+大纲页面增强（总开关 = sectionMoverEnabled，替代官方「笔记重组」）
  *   功能：七个命令，入口覆盖命令面板、编辑区右键、文件列表右键、大纲页面右键：
@@ -239,19 +246,6 @@
  *   设置键：searchFnOrder（函数 id 数组；空数组 = 默认顺序）、
  *           searchFnSelected（打钩 id 数组；未设置 = 默认前六个）。
  *
- * 〔M〕样式增强
- *   功能：「擦除：顽固渲染样式」命令（命令面板 + 正文右键，仅在有选中文字时可用/显示）：
- *         把选中文本里的所有星号 * 与下划线 _ 删掉，其它字符一律不动。
- *         字符级擦除、不识别成对：不对称/单边标记（如 *半边、半边*、_半截）同样删除，
- *         不像官方「清除格式」那样按对称配对识别、容易漏掉单边残留。
- *         官方「清除格式」（editor:clear-formatting）不递归、常残留符号，还会误伤
- *         - 无序列表等有用样式；本命令只针对 * / _ 做彻底清理，正好覆盖官方残留。
- *   实现：eraseStubbornRenderStyles（listSelections + getRange 逐选区清洗，
- *         anchor/head 规范化后把 changes 合并进一次 editor.transaction，Ctrl+Z 一步撤销）→
- *         命令 id "erase-stubborn-render-style" + editor-menu 菜单项（section erase-stubborn）。
- *   样式：无新增（沿用右键菜单默认样式）。
- *   设置键：无。
- *
  * 【维护约定】
  * - 新增设置键三件套：DEFAULT_SETTINGS 加默认值 → normaliseSettings 加规范化 → 设置页 addSetting 加控件；
  *   同时在 saveSettings 里确认是否要补触发刷新，并回到本目录登记该子功能/设置键。
@@ -275,6 +269,7 @@ const DEFAULT_SETTINGS = {
   fileExplorerWrap: true,
   wrapMinChars: 20,
   wrapOnEdit: true,
+  eraseStubbornRenderStyleEnabled: true,
   statusBarBacklinksEnabled: true,
   sectionMoverEnabled: true,
   sectionMoverBlankLines: 3,
@@ -1811,6 +1806,7 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       id: "erase-stubborn-render-style",
       name: "擦除：顽固渲染样式",
       editorCheckCallback: (checking, editor, view) => {
+        if (!this.settings.eraseStubbornRenderStyleEnabled) return false;
         if (!(view instanceof MarkdownView) || !editor.somethingSelected()) {
           return false;
         }
@@ -1836,9 +1832,10 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
       })
     );
 
-    // 样式增强（M）：正文右键「擦除：顽固渲染样式」，仅在有选中文字时显示。
+    // 正文样式增强（C）：正文右键「擦除：顽固渲染样式」，仅在有选中文字时显示。
     this.registerEvent(
       this.app.workspace.on("editor-menu", (menu, editor) => {
+        if (!this.settings.eraseStubbornRenderStyleEnabled) return;
         if (
           !editor ||
           typeof editor.somethingSelected !== "function"
@@ -3328,6 +3325,8 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
 
     this.settings.fileExplorerWrap = this.settings.fileExplorerWrap !== false;
     this.settings.wrapOnEdit = this.settings.wrapOnEdit !== false;
+    this.settings.eraseStubbornRenderStyleEnabled =
+      this.settings.eraseStubbornRenderStyleEnabled !== false;
     this.settings.statusBarBacklinksEnabled =
       this.settings.statusBarBacklinksEnabled !== false;
     this.settings.sectionMoverEnabled = this.settings.sectionMoverEnabled !== false;
@@ -3707,7 +3706,7 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
   }
 
   /**
-   * 样式增强（M）：「擦除：顽固渲染样式」。
+   * 正文样式增强（C）：「擦除：顽固渲染样式」。
    * 把每个选中区域里的所有 * 与 _ 删掉，其它字符一律不动；
    * 字符级擦除、不识别成对：不对称/单边标记（如 *半边、半边*、_半截）同样删除。
    * 官方「清除格式」按对称配对识别，单边/不对称标记容易漏掉，还会误伤 - 无序列表等
@@ -3715,6 +3714,7 @@ module.exports = class ValarStyleEnhancementPlugin extends Plugin {
    * 多个选区合并进一次 editor.transaction，Ctrl+Z 一步撤销。
    */
   eraseStubbornRenderStyles(editor) {
+    if (!this.settings.eraseStubbornRenderStyleEnabled) return;
     if (!editor) return;
     const selections =
       typeof editor.listSelections === "function"
@@ -6968,6 +6968,16 @@ class ValarStyleEnhancementSettingTab extends PluginSettingTab {
           })
       );
     wrapOnEditSetting.settingEl.classList.toggle("valar-setting-faded", wrapSubDisabled);
+
+    this.addSectionHeading("〔C〕正文样式增强", ["顽固擦除"], {
+      value: plugin.settings.eraseStubbornRenderStyleEnabled,
+      desc: "总开关。命令「擦除：顽固渲染样式」（命令面板 + 正文右键，有选中文字时可用）：把选中文本里的所有 * 与 _ 删掉，其它字符一律不动。字符级擦除、不识别成对，官方「清除格式」按对称配对识别、单边/不对称标记容易漏掉；本命令正好覆盖这些残留。关闭后命令面板置灰、右键菜单不显示。",
+      onChange: async (value) => {
+        plugin.settings.eraseStubbornRenderStyleEnabled = value;
+        await plugin.saveSettings();
+        this.display();
+      },
+    });
 
     const sectionBody = this.addSectionHeading(
       "〔D〕标题区块+大纲页面增强",
